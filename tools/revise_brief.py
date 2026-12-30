@@ -23,7 +23,7 @@ def main(argv=None):
         cases = []
         problems = Problems()
         validate_regress(args.regress, known_skills(args.skills_dir), problems, cases)
-        if problems.items:
+        if any(level == "ERROR" for level, _, _ in problems.items):
             print("ERROR: проверь таблицу случаев через validate_skills.py --strict", file=sys.stderr)
             return 1
         rows = read_journal(args.journal) if args.journal.exists() else []
@@ -44,14 +44,15 @@ def main(argv=None):
     outcomes = Counter(row["verdict"] for _, row in selected)
     print(f"Рабочих прогонов этой версии — {len(selected)}.")
     for verdict, count in sorted(outcomes.items()):
-        print(f"- {verdict} × {count}")
+        print(f"- {verdict} x {count}")
     for line, row in selected:
         if row["verdict"] == "rejected":
             print(f"- Строка {line}, причина {row['failure_class']}, попыток {row['iterations']}.")
     print("## Активные случаи в таблице регрессий")
     for case in cases:
         if case["skill"] == args.skill:
-            print(f"- {case['id']} ({case['kind']}, {case['test']})")
+            kind = case["kind"] or "вид не указан"
+            print(f"- {case['id']} ({kind}, {case['test']})")
     if not outcomes["rejected"]:
         print("Отклонений нет. Данных для изменения инструкции недостаточно.")
     else:

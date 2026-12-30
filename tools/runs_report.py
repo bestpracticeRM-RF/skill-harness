@@ -78,7 +78,7 @@ def print_report(payload, window):
                 print(f"  деградирует — за последние {window} оценок успех {item['recent_ok_rate']:.0%}")
             if item["failure_classes"]:
                 print("  причины отклонений — " + ", ".join(
-                    f"{code} × {count}" for code, count in sorted(item["failure_classes"].items())))
+                    f"{code} x {count}" for code, count in sorted(item["failure_classes"].items())))
     for name in payload["unknown"]:
         print(f"- {name}: есть в журнале, но нет в каталоге скиллов")
     for name in payload["unused"]:

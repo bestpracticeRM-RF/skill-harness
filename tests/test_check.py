@@ -33,7 +33,7 @@ class CheckTests(unittest.TestCase):
     def test_records_only_successful_tests_and_marks_manual_cases(self):
         proc = self.check("def test_example(self): pass")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("Проверить вручную — R-003, R-004", proc.stdout)
+        self.assertIn("Проверить вручную — R-003, R-004, R-010, R-011", proc.stdout)
         for body in ("def test_other(self): pass", "def test_example(self): self.fail()",
                      "def test_example(self): self.skipTest('skip')"):
             with self.subTest(body=body):

@@ -176,6 +176,26 @@ class ValidatorTests(unittest.TestCase):
         path.write_text(table.replace("| успех |", "| отказ |"), encoding="utf-8")
         self.assert_error(self.validate(regress=path), "нет активных случаев — успех")
 
+    def test_missing_selection_kind(self):
+        table = (ROOT / "kit" / "REGRESS.md").read_text(encoding="utf-8")
+        path = self.base / "REGRESS.md"
+        path.write_text(table.replace("| выбор |", "| отказ |"), encoding="utf-8")
+        self.assert_error(self.validate(regress=path), "нет активных случаев — выбор")
+
+    def test_triggers_and_not_for(self):
+        self.write(self.original.replace(
+            'triggers:\n  - "проверь тег образа в рендере"\n  - "в рендере остался latest"\n',
+            "triggers: []\n",
+        ))
+        self.assert_error(self.validate(), "поле triggers")
+        self.write(self.original.replace(
+            'not_for:\n  - "какой образ запущен в кластере"\n',
+            'not_for:\n  - "проверь тег образа в рендере"\n',
+        ))
+        self.assert_error(self.validate(), "пересекаются")
+        self.write(self.original.replace("triggers:", "triggers:\n  - \"\"\n", 1))
+        self.assert_error(self.validate(), "поле triggers")
+
     def test_invalid_test_reference(self):
         table = (ROOT / "kit" / "REGRESS.md").read_text(encoding="utf-8")
         path = self.base / "REGRESS.md"

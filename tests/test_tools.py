@@ -110,14 +110,17 @@ class ToolsTests(unittest.TestCase):
 
     def test_safe_mentions_of_credentials(self):
         for text in ("проверь, нет ли секрета в рендере", "проверь тег у Secret-манифеста",
-                     "проверь токен доступа", "проверь API key", "проверь пароль"):
+                     "проверь токен доступа", "проверь API key", "проверь пароль",
+                     "проверь секрет: есть ли утечка", "проверь токен: действителен ли",
+                     "secret: check", "token: check in render"):
             proc = self.log("--skill", EXAMPLE.name, "--request", text, "--verdict", "ok")
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_reject_values_without_echo(self):
         for text in ('{"token": "FAKE_MARKER"}', "пароль: FAKE_MARKER", "Bearer FAKE_MARKER",
                      "--api-key FAKE_MARKER", "access_token=FAKE_MARKER", "secret FAKE_MARKER",
-                     "-----BEGIN RSA PRIVATE KEY-----", "https://user:FAKE_MARKER@host.invalid"):
+                     "-----BEGIN RSA PRIVATE KEY-----", "https://user:FAKE_MARKER@host.invalid",
+                     "secret: hunter2", 'token: "abc"', "пароль: abc12345"):
             with self.subTest(text=text):
                 proc = self.log("--skill", EXAMPLE.name, "--request", text, "--verdict", "ok")
                 self.assertEqual(proc.returncode, 2)
@@ -193,6 +196,34 @@ class ToolsTests(unittest.TestCase):
         self.assertNotIn("Строка 2", text)
         self.assertIn("R-001", text)
         self.assertNotIn("PRIVATE_", text)
+
+    def test_brief_tolerates_legacy_table_warning(self):
+        legacy = self.base / "REGRESS.md"
+        legacy.write_text(
+            "\n".join([
+                "# Набор", "",
+                "| ID | Скилл | Запрос | Ожидание | Источник | Дата | Статус |",
+                "|---|---|---|---|---|---|---|",
+                f"| R-001 | {EXAMPLE.name} | Запрос | Ожидание | тест | 2026-12-30 | активен |",
+                "",
+            ]),
+            encoding="utf-8",
+        )
+        command = [sys.executable, str(ROOT / "tools" / "revise_brief.py"), "--skill", EXAMPLE.name,
+                   "--journal", str(self.journal), "--skills-dir", str(self.skills),
+                   "--regress", str(legacy)]
+        proc = subprocess.run(command, text=True, capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("R-001 (вид не указан, вручную)", proc.stdout)
+
+    def test_brief_rejects_broken_table(self):
+        broken = self.base / "REGRESS.md"
+        broken.write_text("broken", encoding="utf-8")
+        command = [sys.executable, str(ROOT / "tools" / "revise_brief.py"), "--skill", EXAMPLE.name,
+                   "--journal", str(self.journal), "--skills-dir", str(self.skills),
+                   "--regress", str(broken)]
+        proc = subprocess.run(command, text=True, capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
 
     def test_invalid_line_does_not_echo_input(self):
         self.journal.parent.mkdir(parents=True)

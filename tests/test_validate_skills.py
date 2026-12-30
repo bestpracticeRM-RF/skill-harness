@@ -1,13 +1,12 @@
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-VALIDATOR = ROOT / "tools" / "validate_skills.py"
+from harness_cli import ROOT, cli
+
 EXAMPLE = ROOT / "skills" / "example-check-image-tag"
 
 FORBIDDEN_BLOCK = (
@@ -34,7 +33,7 @@ class ValidatorTests(unittest.TestCase):
         self.original = self.skill_file.read_text(encoding="utf-8")
 
     def validate(self, *extra, regress=None):
-        command = [sys.executable, str(VALIDATOR), "--skills-dir", str(self.skills)]
+        command = [*cli("validate"), "--skills-dir", str(self.skills)]
         if regress is None:
             command.append("--no-regress")
         else:
@@ -64,7 +63,7 @@ class ValidatorTests(unittest.TestCase):
 
     def test_project_passes_with_regress(self):
         proc = subprocess.run(
-            [sys.executable, str(VALIDATOR)],
+            cli("validate"),
             text=True,
             capture_output=True,
             timeout=60,

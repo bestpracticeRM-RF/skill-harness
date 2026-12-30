@@ -8,5 +8,7 @@ venv/
 # Реальный журнал прогонов не публикуется: в нём могут быть формулировки задач.
 runs/runs.jsonl
 
-# Сборка Rust-версии.
-rust/target/
+# Локальная сборка Go.
+/bin/
+/skill-harness
+/skill-harness.exe

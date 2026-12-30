@@ -25,15 +25,21 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python tools/check.py
 
-  rust:
+  go:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
-      - run: cargo test --manifest-path rust/Cargo.toml
-      - run: cargo build --release --manifest-path rust/Cargo.toml
-      - run: ./rust/target/release/skill-harness check --root .
+      - run: go mod download
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go build -o bin/skill-harness .
+      - run: ./bin/skill-harness check --root .
+      - run: python tests/compare_cli.py ./bin/skill-harness

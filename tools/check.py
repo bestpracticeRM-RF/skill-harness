@@ -2,19 +2,9 @@
 """Локальная приёмка. Проверяет контракт, запускает тесты и сверяет REGRESS.md."""
 import argparse
 import sys
-import unittest
 
 import validate_skills
-
-
-class Results(unittest.TextTestResult):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.passed = set()
-
-    def addSuccess(self, test):
-        super().addSuccess(test)
-        self.passed.add(test.id())
+from runner import run_tests
 
 
 def check_cases(cases, passed):
@@ -41,13 +31,9 @@ def main():
     if not directory.is_dir():
         print("ERROR: нет каталога tests")
         return 2
-    suite = unittest.TestLoader().discover(str(directory))
-    if not suite.countTestCases():
-        print("ERROR: тесты не найдены")
-        return 1
-    result = unittest.TextTestRunner(resultclass=Results, stream=sys.stdout).run(suite)
-    covered = check_cases(cases, result.passed)
-    return 0 if result.wasSuccessful() and covered else 1
+    result = run_tests(directory)
+    covered = check_cases(cases, set(result["passed"]))
+    return 0 if result["ok"] and covered else 1
 
 
 if __name__ == "__main__":

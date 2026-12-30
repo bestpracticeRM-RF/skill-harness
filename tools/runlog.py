@@ -57,28 +57,22 @@ BLOB_RE = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
 def has_credential_value(value):
     """Ищет секрет после ключевого слова, не отклоняя обычные фразы после двоеточия.
 
-    Явное присваивание через «:» или «=» отклоняется, если значение в кавычках
-    или состоит из одного слова (кроме служебных вроде «check»). Без разделителя
-    значение считается секретом, только если похоже на токен.
+    Проверяем первое слово после ключа, даже если дальше есть пояснение.
+    После двоеточия допускаем начало обычного вопроса из SAFE_VALUES.
     """
     for match in CREDENTIAL_RE.finditer(value):
         sep = match.group("sep")
-        rest = value[match.end():]
-        if not rest:
+        words = value[match.end():].split(None, 1)
+        if not words:
             continue
-        if sep in (":", "="):
-            if rest[0] in "\"'":
-                return True
-            words = rest.split()
-            if len(words) > 1:
-                continue
-            token = words[0].strip("\"'`.,;:!?()[]{}")
-            if token and token.casefold() not in SAFE_VALUES:
-                return True
-            continue
-        if rest[0] in "\"'":
+        first = words[0]
+        if first[0] in ("'", '"'):
             return True
-        token = rest.split(None, 1)[0].strip("\"'`.,;:!?()[]{}")
+        token = first.strip("\"'`.,;:!?()[]{}")
+        if sep:
+            if sep == "=" or token.casefold() not in SAFE_VALUES:
+                return True
+            continue
         if not token or not ASCII_TOKEN_RE.fullmatch(token):
             continue
         if (len(token) >= 8 or any(char.isdigit() for char in token)

@@ -57,6 +57,6 @@
 |---|---|
 | Ассеты | `kit/AUTHORING.md`, заготовки, пример скилла |
 | Генератор | `kit/PROMPT.md` для нового скилла, `kit/REVISE.md` для патча |
-| Отбор | `tools/check.py`, `kit/REGRESS.md`, `kit/REVIEW.md` |
-| Память | `runs/runs.jsonl`, `tools/runs_report.py` |
+| Отбор | `./bin/skill-harness check`, `kit/REGRESS.md`, `kit/REVIEW.md` |
+| Память | `runs/runs.jsonl`, `./bin/skill-harness report` |
 | Защищённое ядро | поля контракта, которые запрещено ослаблять модели |

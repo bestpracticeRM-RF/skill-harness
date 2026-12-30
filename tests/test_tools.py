@@ -2,14 +2,12 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-LOG_RUN = ROOT / "tools" / "log_run.py"
-REPORT = ROOT / "tools" / "runs_report.py"
+from harness_cli import ROOT, cli
+
 EXAMPLE = ROOT / "skills" / "example-check-image-tag"
 SAMPLE = ROOT / "runs" / "runs.sample.jsonl"
 
@@ -28,8 +26,7 @@ class ToolsTests(unittest.TestCase):
 
     def log(self, *args):
         command = [
-            sys.executable,
-            str(LOG_RUN),
+            *cli("log"),
             "--journal",
             str(self.journal),
             "--skills-dir",
@@ -40,8 +37,7 @@ class ToolsTests(unittest.TestCase):
 
     def report(self, *args, journal=None):
         command = [
-            sys.executable,
-            str(REPORT),
+            *cli("report"),
             "--journal",
             str(journal or self.journal),
             "--skills-dir",
@@ -122,7 +118,9 @@ class ToolsTests(unittest.TestCase):
                      "-----BEGIN RSA PRIVATE KEY-----", "https://user:FAKE_MARKER@host.invalid",
                      "secret: hunter2", 'token: "abc"', "пароль: abc12345",
                      "token=abc", "token: abc", "пароль: abc", "secret: abc", "password: qwerty",
-                     "пароль: вася", "секрет: абв", "token: вася", "пароль=секрет"):
+                     "пароль: вася", "секрет: абв", "token: вася", "пароль=секрет",
+                     "token=FAKE_MARKER для теста", "пароль=пример на стенде",
+                     "password=demo, проверь", "secret: abc в тесте", "token=ok"):
             with self.subTest(text=text):
                 proc = self.log("--skill", EXAMPLE.name, "--request", text, "--verdict", "ok")
                 self.assertEqual(proc.returncode, 2)
@@ -180,7 +178,7 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(tests["skills"][EXAMPLE.name]["ok"], 1)
 
     def test_brief_filters_old_and_practice_and_omits_free_text(self):
-        command = [sys.executable, str(ROOT / "tools/revise_brief.py"), "--skill", EXAMPLE.name,
+        command = [*cli("brief"), "--skill", EXAMPLE.name,
                    "--journal", str(self.journal), "--skills-dir", str(self.skills)]
 
         def brief():
@@ -211,7 +209,7 @@ class ToolsTests(unittest.TestCase):
             ]),
             encoding="utf-8",
         )
-        command = [sys.executable, str(ROOT / "tools" / "revise_brief.py"), "--skill", EXAMPLE.name,
+        command = [*cli("brief"), "--skill", EXAMPLE.name,
                    "--journal", str(self.journal), "--skills-dir", str(self.skills),
                    "--regress", str(legacy)]
         proc = subprocess.run(command, text=True, capture_output=True, timeout=60)
@@ -221,7 +219,7 @@ class ToolsTests(unittest.TestCase):
     def test_brief_rejects_broken_table(self):
         broken = self.base / "REGRESS.md"
         broken.write_text("broken", encoding="utf-8")
-        command = [sys.executable, str(ROOT / "tools" / "revise_brief.py"), "--skill", EXAMPLE.name,
+        command = [*cli("brief"), "--skill", EXAMPLE.name,
                    "--journal", str(self.journal), "--skills-dir", str(self.skills),
                    "--regress", str(broken)]
         proc = subprocess.run(command, text=True, capture_output=True, timeout=60)

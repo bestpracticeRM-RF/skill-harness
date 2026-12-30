@@ -3,11 +3,10 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from harness_cli import ROOT, cli
 
 
 class CheckTests(unittest.TestCase):
@@ -27,7 +26,7 @@ class CheckTests(unittest.TestCase):
         script = self.root / "tests/test_stub.py"
         script.write_text("import unittest\nclass Stub(unittest.TestCase):\n    " + body + "\n",
                           encoding="utf-8")
-        return subprocess.run([sys.executable, "-B", str(self.root / "tools/check.py")],
+        return subprocess.run(cli("check", self.root),
                               cwd=ROOT, text=True, capture_output=True, timeout=60)
 
     def test_records_only_successful_tests_and_marks_manual_cases(self):
@@ -40,6 +39,16 @@ class CheckTests(unittest.TestCase):
                 proc = self.check(body)
                 self.assertEqual(proc.returncode, 1)
                 self.assertIn("ERROR R-001", proc.stdout)
+
+    def test_stdout_cannot_change_coverage(self):
+        for body, expected in [
+            ("def test_other(self): print('PASSED test_stub.Stub.test_example')", 1),
+            ("def test_example(self): print('progress', end='')", 0),
+            ("def test_example(self): print('NO_TESTS')", 0),
+        ]:
+            with self.subTest(body=body):
+                proc = self.check(body)
+                self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
 
     def test_validation_failure_stops_before_tests(self):
         (self.root / "kit/REGRESS.md").write_text("broken", encoding="utf-8")

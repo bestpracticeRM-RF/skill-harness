@@ -6,55 +6,73 @@
 
 ## Быстрый старт
 
-Нужны Python 3.9 или новее и PyYAML. Создай окружение из корня проекта.
+Основной CLI написан на Go. Для сборки нужен Go 1.23 или новее. Из корня репозитория собери бинарник и посмотри отчёт по демонстрационному журналу.
+
+```bash
+go build -o bin/skill-harness .
+./bin/skill-harness report --journal runs/runs.sample.jsonl
+```
+
+В Windows укажи при сборке `-o bin/skill-harness.exe`. Для команд `log`, `report` и `brief` достаточно бинарника и файлов проекта. Корень задаётся флагом `--root`, затем переменной `SKILL_HARNESS_ROOT`, по умолчанию используется текущий каталог. Относительные пути в `--skills-dir`, `--regress` и `--journal` отсчитываются от этого корня.
+
+## Проверка скиллов
+
+Для `check` подготовь Python 3.9 или новее и PyYAML. В Linux и macOS активируй окружение командой `source .venv/bin/activate`, в PowerShell используй `.\.venv\Scripts\Activate.ps1`.
 
 ```bash
 python -m venv .venv
-# В Linux и macOS
 source .venv/bin/activate
-# В Windows PowerShell используй .\.venv\Scripts\Activate.ps1
-
 python -m pip install -r requirements.txt
-python tools/check.py
+./bin/skill-harness validate --strict
+./bin/skill-harness check
 ```
 
-Команда `check.py` выполняет строгую валидацию и запускает тесты из `tests/`. Для каждого автоматического случая в [REGRESS.md](kit/REGRESS.md) она проверяет, что указанный тест действительно прошёл. Ручные случаи выводятся отдельно. Проверь их перед приёмкой. Ненулевой код означает, что приёмку нужно остановить.
+`validate` читает контракты, ссылки и таблицу регрессий. Для проверки синтаксиса файлов `.py` из `checks` нужен интерпретатор. Сами скрипты валидатор не выполняет. Без Python он сообщает о пропущенной проверке, а `--strict` считает предупреждение ошибкой. Для выбора интерпретатора задай `PYTHON`, иначе CLI ищет `python3` и `python` в PATH.
 
-Если нужно только прочитать контракты и проверить ссылки без запуска тестов, используй `python tools/validate_skills.py --strict`. Валидатор разбирает синтаксис Python из `checks`. Сами файлы из этого списка он не запускает.
+Запускай `check` только в доверенной копии. Команда выполняет строгую валидацию и запускает unittest из `tests/`. Для каждого автоматического случая в [REGRESS.md](kit/REGRESS.md) она сверяет ID с отчётом об успешно выполненных тестах. Ручные случаи выводятся отдельно. Проверь их перед приёмкой. Ненулевой код означает, что приёмку нужно остановить.
 
-## Rust-версия
+## Проверка реализации CLI
 
-Те же инструменты собраны в один бинарник `skill-harness` на Rust (каталог [`rust/`](rust/README.md)): подкоманды `validate`, `check`, `log`, `report`, `brief`. Нужен только Rust stable; Python остаётся для запуска тестов из `tests/`.
+Python-версия в [tools/](tools/) служит эталоном. Набор тестов общий. Команда `check` запускает его для Go, а `python tools/check.py` для Python. Отдельная проверка сравнивает работу пяти команд на одинаковых входных данных во временных каталогах.
 
 ```bash
-cargo build --release --manifest-path rust/Cargo.toml
-./rust/target/release/skill-harness check --root .
-./rust/target/release/skill-harness report --root . --journal runs/runs.sample.jsonl
+go test ./...
+python tools/check.py
+./bin/skill-harness check
+python tests/compare_cli.py ./bin/skill-harness
 ```
+
+| Go | Эталон на Python |
+|---|---|
+| `validate` | `tools/validate_skills.py` |
+| `check` | `tools/check.py` |
+| `log` | `tools/log_run.py` |
+| `report` | `tools/runs_report.py` |
+| `brief` | `tools/revise_brief.py` |
 
 ## Работа со скиллом
 
 1. Сформулируй задачу по [шаблону](kit/PROMPT.md). Сверь [правила автора](kit/AUTHORING.md) и [схему контракта](docs/contracts.md).
-2. Добавь примеры успеха, отказа, нехватки данных, выбора и контрпримера: запрос, который должен включить скилл, и похожий запрос из чужой области. Для поведения скрипта укажи имя теста. Для решения, которое принимает агент, опиши проверяемый ответ.
-3. Выполни `python tools/check.py` и передай изменения [ревьюеру](kit/REVIEW.md). [Выбор исполнителя](docs/chaos-and-routing.md) остаётся за человеком.
+2. Добавь примеры успеха, отказа и нехватки данных. Для проверки выбора запиши подходящий запрос и похожий запрос из чужой области. Для поведения скрипта укажи имя теста. Для решения, которое принимает агент, опиши проверяемый ответ.
+3. Выполни `./bin/skill-harness check` и передай изменения [ревьюеру](kit/REVIEW.md). [Выбор исполнителя](docs/chaos-and-routing.md) остаётся за человеком.
 4. После итогового ревью запиши результат. Когда появились повторные отказы, собери задание на [пересмотр](kit/REVISE.md).
 5. При принятом изменении скилла увеличь `version` на единицу. Причину и историю храни в Git. Ревьюер сверяет номер версии и защищённые поля с предыдущей ревизией.
 
 ## Журнал и отчёт
 
-Посмотреть демонстрационные данные без записи в рабочий журнал можно так.
+Чтобы посмотреть демонстрационные данные без записи в рабочий журнал, запусти одну из команд.
 
 ```bash
-python tools/runs_report.py --journal runs/runs.sample.jsonl
-python tools/runs_report.py --journal runs/runs.sample.jsonl --json
+./bin/skill-harness report --journal runs/runs.sample.jsonl
+./bin/skill-harness report --journal runs/runs.sample.jsonl --json
 ```
 
 Для реальной задачи запиши одну строку после окончательного решения. Указывай только обезличенное описание. Пример для случая, когда скрипт нашёл нарушение и ревьюер подтвердил вывод.
 
 ```bash
-python tools/log_run.py --skill example-check-image-tag --request "проверь тег у demo-api" --exit-code 1 --verdict ok --reviewer "ревьюер"
-python tools/runs_report.py
-python tools/revise_brief.py --skill example-check-image-tag
+./bin/skill-harness log --skill example-check-image-tag --request "проверь тег у demo-api" --exit-code 1 --verdict ok --reviewer "ревьюер"
+./bin/skill-harness report
+./bin/skill-harness brief --skill example-check-image-tag
 ```
 
 - `--verdict` задаёт оценку работы агента. Доля успеха считается по оценённым прогонам: `ok` и `rejected`. Корректная остановка `needs-data` и прерванная работа `aborted` в неё не входят и считаются отдельно. Успех с первой попытки означает `ok` при `--iterations 1`.
@@ -62,7 +80,7 @@ python tools/revise_brief.py --skill example-check-image-tag
 - По умолчанию отчёт показывает рабочие прогоны `real`. Для учебных проверок задай `--run-kind regression` или `--run-kind consistency` и при записи, и в отчёте. Записи без этого поля считаются рабочими.
 - Отчёт группирует оценки по скиллу и версии. По умолчанию оценка «деградирует» появляется при доле успеха ниже 60 % на последних пяти оценённых прогонах. Параметры `--window` и `--threshold` меняют эти границы. Пока окно не заполнено, данных недостаточно.
 - В JSON поле `versions` содержит все версии. Для совместимости `skills` содержит показатели наибольшей версии из журнала для каждого скилла. Установленная версия может отличаться.
-- `revise_brief.py` берёт только текущую версию из `SKILL.md` и рабочие прогоны. Он показывает номера строк, причины отклонений и активные проверки. Текст запросов и заметок в сводку не попадает. В демонстрационном журнале есть только версия 1, поэтому для текущей версии 3 сводка покажет ноль наблюдений.
+- `brief` берёт только текущую версию из `SKILL.md` и рабочие прогоны. Он показывает номера строк, причины отклонений и активные проверки. Текст запросов и заметок в сводку не попадает. В демонстрационном журнале есть только версия 1, поэтому для текущей версии 3 сводка покажет ноль наблюдений.
 
 Рабочий журнал `runs/runs.jsonl` исключён из Git. Не передавай секреты, персональные данные, исходные логи и конфигурацию даже в аргументах команд. Фильтр отсеивает лишь часть таких данных.
 
@@ -70,4 +88,4 @@ python tools/revise_brief.py --skill example-check-image-tag
 
 ## English summary
 
-Skill-harness provides local validation, regression tests and versioned feedback for agent skills. Install the dependencies from `requirements.txt`, then run `python tools/check.py`. Review the manual cases separately. No model API or cluster access is required.
+Skill-harness provides local validation, regression tests and versioned feedback for agent skills. Build the Go CLI with `go build -o bin/skill-harness .`, install Python dependencies from `requirements.txt`, then run `./bin/skill-harness check`. Review the manual cases separately. No model API or cluster access is required.

@@ -182,17 +182,25 @@ class ValidatorTests(unittest.TestCase):
         path.write_text(table.replace("| выбор |", "| отказ |"), encoding="utf-8")
         self.assert_error(self.validate(regress=path), "нет активных случаев — выбор")
 
+    def test_missing_selection_counterexample(self):
+        table = (ROOT / "kit" / "REGRESS.md").read_text(encoding="utf-8")
+        path = self.base / "REGRESS.md"
+        path.write_text(table.replace("| контрпример |", "| выбор |"), encoding="utf-8")
+        self.assert_error(self.validate(regress=path), "нет активных случаев — контрпример")
+
     def test_triggers_and_not_for(self):
         self.write(self.original.replace(
             'triggers:\n  - "проверь тег образа в рендере"\n  - "в рендере остался latest"\n',
             "triggers: []\n",
         ))
         self.assert_error(self.validate(), "поле triggers")
-        self.write(self.original.replace(
-            'not_for:\n  - "какой образ запущен в кластере"\n',
-            'not_for:\n  - "проверь тег образа в рендере"\n',
-        ))
-        self.assert_error(self.validate(), "пересекаются")
+        for phrase in ('"проверь тег образа в рендере"', '"  ПРОВЕРЬ   тег образа в рендере  "'):
+            with self.subTest(phrase=phrase):
+                self.write(self.original.replace(
+                    'not_for:\n  - "какой образ запущен в кластере"\n',
+                    f"not_for:\n  - {phrase}\n",
+                ))
+                self.assert_error(self.validate(), "пересекаются")
         self.write(self.original.replace("triggers:", "triggers:\n  - \"\"\n", 1))
         self.assert_error(self.validate(), "поле triggers")
 

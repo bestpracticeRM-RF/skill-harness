@@ -61,7 +61,7 @@ MAX_DESCRIPTION = 1024
 MAX_ITEM = 300
 LEGACY_HEADER = "| ID | Скилл | Запрос | Ожидание | Источник | Дата | Статус |"
 REGRESS_HEADER = LEGACY_HEADER + " Вид | Тест |"
-CASE_KINDS = {"успех", "отказ", "нет данных", "выбор"}
+CASE_KINDS = {"успех", "отказ", "нет данных", "выбор", "контрпример"}
 TEST_ID = re.compile(r"test_\w+\.\w+\.test_\w+")
 REGRESS_STATUS = ("активен", "отменён")
 EXTERNAL_LINK_PREFIXES = ("http://", "https://", "mailto:", "#")
@@ -202,12 +202,15 @@ def check_contract(data, skill_dir, problems, shown):
             check_string_list(data, field, problems, shown)
     triggers, not_for = data.get("triggers"), data.get("not_for")
     if isinstance(triggers, list) and isinstance(not_for, list):
-        overlap = sorted(
-            {item for item in triggers if isinstance(item, str)}
-            & {item for item in not_for if isinstance(item, str)}
-        )
-        if overlap:
-            problems.error(shown, f"поля triggers и not_for пересекаются: «{overlap[0]}»")
+        normalized = {
+            " ".join(item.split()).casefold()
+            for item in not_for
+            if isinstance(item, str)
+        }
+        for item in triggers:
+            if isinstance(item, str) and " ".join(item.split()).casefold() in normalized:
+                problems.error(shown, f"поля triggers и not_for пересекаются: «{item}»")
+                break
 
     needs_approval = effects == "external"
     tools = data.get("allowed_tools")

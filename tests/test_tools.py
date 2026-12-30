@@ -120,7 +120,9 @@ class ToolsTests(unittest.TestCase):
         for text in ('{"token": "FAKE_MARKER"}', "пароль: FAKE_MARKER", "Bearer FAKE_MARKER",
                      "--api-key FAKE_MARKER", "access_token=FAKE_MARKER", "secret FAKE_MARKER",
                      "-----BEGIN RSA PRIVATE KEY-----", "https://user:FAKE_MARKER@host.invalid",
-                     "secret: hunter2", 'token: "abc"', "пароль: abc12345"):
+                     "secret: hunter2", 'token: "abc"', "пароль: abc12345",
+                     "token=abc", "token: abc", "пароль: abc", "secret: abc", "password: qwerty",
+                     "пароль: вася", "секрет: абв", "token: вася", "пароль=секрет"):
             with self.subTest(text=text):
                 proc = self.log("--skill", EXAMPLE.name, "--request", text, "--verdict", "ok")
                 self.assertEqual(proc.returncode, 2)

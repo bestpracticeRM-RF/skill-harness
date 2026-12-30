@@ -29,28 +29,62 @@ FIELDS = (
 )
 LIMITS = {"skill": 64, "request": 300, "branch": 100, "reviewer": 100, "notes": 500}
 
-# После ключевого слова значение считается секретом, если оно в кавычках,
-# длиннее 7 символов или содержит цифру или спецсимвол. Обычные фразы после
-# двоеточия вроде «проверь секрет: есть ли утечка» не отклоняются.
 SECRET_RE = re.compile(
     r"""(?ix)
     -----BEGIN [A-Z0-9 ]*PRIVATE \s KEY-----
     | \b(?:bearer|basic)\s+[a-z0-9+/_.=-]+
     | \b[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@
-    | (?:парол[а-яё]*|токен[а-яё]*|секрет[а-яё]*|token|password|passwd|secret|
-          api[-_ ]?key|authorization|private[-_ ]?key)
-      ["']?\s*
-      [:=\s]\s*
-      (?:
-          ["'][^"'\n]+["']
-        | [a-z0-9+/_.@-]{8,}
-        | [a-z0-9+/_.@-]*[0-9_+/=@][a-z0-9+/_.@-]*
-      )
-      (?![A-Za-z0-9+/_.=@-])
     """
 )
+CREDENTIAL_RE = re.compile(
+    r"""(?ix)
+    (?:парол[а-яё]*|токен[а-яё]*|секрет[а-яё]*|token s?|password s?|passwd s?|secret s?|
+       api[-_ ]?key s?|authorization s?|private[-_ ]?key s?)
+    ["']?\s*
+    (?P<sep>[:=])?
+    \s*
+    """
+)
+SAFE_VALUES = {
+    "check", "ok", "yes", "no", "verify", "valid",
+    "да", "нет", "есть", "ли", "действителен", "действительна", "действительно",
+}
+ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_.@-]+")
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 BLOB_RE = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
+
+
+def has_credential_value(value):
+    """Ищет секрет после ключевого слова, не отклоняя обычные фразы после двоеточия.
+
+    Явное присваивание через «:» или «=» отклоняется, если значение в кавычках
+    или состоит из одного слова (кроме служебных вроде «check»). Без разделителя
+    значение считается секретом, только если похоже на токен.
+    """
+    for match in CREDENTIAL_RE.finditer(value):
+        sep = match.group("sep")
+        rest = value[match.end():]
+        if not rest:
+            continue
+        if sep in (":", "="):
+            if rest[0] in "\"'":
+                return True
+            words = rest.split()
+            if len(words) > 1:
+                continue
+            token = words[0].strip("\"'`.,;:!?()[]{}")
+            if token and token.casefold() not in SAFE_VALUES:
+                return True
+            continue
+        if rest[0] in "\"'":
+            return True
+        token = rest.split(None, 1)[0].strip("\"'`.,;:!?()[]{}")
+        if not token or not ASCII_TOKEN_RE.fullmatch(token):
+            continue
+        if (len(token) >= 8 or any(char.isdigit() for char in token)
+                or any(char in "_+/=@" for char in token)):
+            return True
+    return False
 
 
 def looks_like_blob(value):
@@ -78,7 +112,7 @@ def check_text(name, value, required=False):
     limit = LIMITS.get(name)
     if limit is not None and len(value) > limit:
         raise ValueError(f"поле {name}: длиннее {limit} символов")
-    if SECRET_RE.search(value) or EMAIL_RE.search(value) or looks_like_blob(value):
+    if SECRET_RE.search(value) or has_credential_value(value) or EMAIL_RE.search(value) or looks_like_blob(value):
         raise ValueError(
             f"поле {name}: похоже на секрет или персональные данные, запись отклонена. "
             "Переформулируй без значений и адресов"

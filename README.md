@@ -22,6 +22,16 @@ python tools/check.py
 
 Если нужно только прочитать контракты и проверить ссылки без запуска тестов, используй `python tools/validate_skills.py --strict`. Валидатор разбирает синтаксис Python из `checks`. Сами файлы из этого списка он не запускает.
 
+## Rust-версия
+
+Те же инструменты собраны в один бинарник `skill-harness` на Rust (каталог [`rust/`](rust/README.md)): подкоманды `validate`, `check`, `log`, `report`, `brief`. Нужен только Rust stable; Python остаётся для запуска тестов из `tests/`.
+
+```bash
+cargo build --release --manifest-path rust/Cargo.toml
+./rust/target/release/skill-harness check --root .
+./rust/target/release/skill-harness report --root . --journal runs/runs.sample.jsonl
+```
+
 ## Работа со скиллом
 
 1. Сформулируй задачу по [шаблону](kit/PROMPT.md). Сверь [правила автора](kit/AUTHORING.md) и [схему контракта](docs/contracts.md).

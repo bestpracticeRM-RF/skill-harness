@@ -17,7 +17,7 @@ go build -o bin/skill-harness .
 
 ## Проверка скиллов
 
-Для `check` подготовь Python 3.9 или новее и PyYAML. В Linux и macOS активируй окружение командой `source .venv/bin/activate`, в PowerShell используй `.\.venv\Scripts\Activate.ps1`.
+Для `check` подготовь Python 3.9 или новее и PyYAML; в CI проверяются Python 3.12 и 3.13. В Linux и macOS активируй окружение командой `source .venv/bin/activate`, в PowerShell используй `.\.venv\Scripts\Activate.ps1`.
 
 ```bash
 python -m venv .venv

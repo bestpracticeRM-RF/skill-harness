@@ -16,7 +16,9 @@ import sys
 import yaml
 
 WORKLOAD_KINDS = ("Deployment", "StatefulSet", "DaemonSet")
-DIGEST_RE = re.compile(r"^[a-z0-9]+:[0-9a-f]{32,}$")
+DIGEST_RE = re.compile(r"(?:sha256:[0-9a-f]{64}|sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})")
+NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+TAG_RE = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}")
 DEFAULT_FORBIDDEN = ("latest",)
 
 
@@ -42,6 +44,11 @@ def unknown(reason):
     return 2
 
 
+class CheckParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(unknown("invalid input parameters"))
+
+
 def split_image(image):
     """Возвращает (tag, digest). tag равен None, если тег не задан."""
     ref = image.strip()
@@ -51,7 +58,7 @@ def split_image(image):
         if len(parts) != 2:
             return None, "invalid"
         ref, digest = parts
-        if not DIGEST_RE.match(digest):
+        if not DIGEST_RE.fullmatch(digest):
             return None, "invalid"
     last = ref.rsplit("/", 1)[-1]
     if ":" in last:
@@ -67,7 +74,10 @@ def pod_containers(doc):
     pod = template.get("spec") if isinstance(template, dict) else None
     if not isinstance(pod, dict):
         return None
+    if not isinstance(pod.get("containers"), list) or not pod["containers"]:
+        return None
     result = []
+    seen = set()
     for field in ("initContainers", "containers"):
         items = pod.get(field, [])
         if items is None:
@@ -78,8 +88,9 @@ def pod_containers(doc):
             if not isinstance(item, dict):
                 return None
             name = item.get("name")
-            if not isinstance(name, str) or not name:
+            if not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in seen:
                 return None
+            seen.add(name)
             result.append((field, item))
     return result
 
@@ -122,9 +133,16 @@ def check(args):
             image = container.get("image")
             if not isinstance(image, str) or not image.strip():
                 return unknown("у контейнера нет строки image")
+            ref = image.partition("@")[0]
+            last = ref.rsplit("/", 1)[-1]
+            if (not last or last.startswith(":") or last.count(":") > 1
+                    or any(char.isspace() for char in image)):
+                return unknown("некорректная ссылка на образ")
             tag, digest = split_image(image)
             if digest == "invalid":
                 return unknown("некорректный дайджест образа")
+            if last.endswith(":") or (tag is not None and not TAG_RE.fullmatch(tag)):
+                return unknown("некорректный тег образа")
             if digest:
                 continue
             if tag is None:
@@ -141,7 +159,7 @@ def check(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = CheckParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--namespace", required=True)
     parser.add_argument("--workload", required=True)
     parser.add_argument("--container")

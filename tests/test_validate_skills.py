@@ -1,3 +1,4 @@
+import re
 import shutil
 import subprocess
 import sys
@@ -77,7 +78,7 @@ class ValidatorTests(unittest.TestCase):
         self.assert_error(self.validate(), "не совпадает с именем каталога")
 
     def test_unknown_field(self):
-        self.write(self.original.replace("version: 1\n", "version: 1\nowner: someone\n"))
+        self.write(self.original.replace("effects: none", "effects: none\nowner: someone"))
         self.assert_error(self.validate(), "неизвестное поле контракта: owner")
 
     def test_missing_forbidden(self):
@@ -105,7 +106,7 @@ class ValidatorTests(unittest.TestCase):
         self.assert_error(self.validate(), "несуществующий файл")
 
     def test_bad_version(self):
-        self.write(self.original.replace("version: 1", "version: 0"))
+        self.write(re.sub(r"^version: \d+", "version: 0", self.original, flags=re.MULTILINE))
         self.assert_error(self.validate(), "поле version")
 
     def test_description_angle_brackets(self):
@@ -115,6 +116,42 @@ class ValidatorTests(unittest.TestCase):
     def test_checks_outside_skill(self):
         self.write(self.original.replace("  - scripts/check_image_tag.py", "  - ../outside.py"))
         self.assert_error(self.validate(), "выходит за каталог скилла")
+
+    def test_duplicate_front_matter_key(self):
+        self.write(self.original.replace("effects: none", "effects: external\neffects: none"))
+        self.assert_error(self.validate(), "повтор")
+
+    def test_kubectl_read_requires_approval(self):
+        self.write(self.original.replace("  - python\n", "  - kubectl-read\n"))
+        self.assert_error(self.validate(), "поле approval")
+
+    def test_local_link_must_stay_inside_skill(self):
+        outside = self.skills / "outside.md"
+        outside.write_text("external", encoding="utf-8")
+        for href in ("../outside.md", "%2e%2e/outside.md#part", outside.as_posix()):
+            with self.subTest(href=href):
+                self.write(self.original + f"\n[Справка]({href})")
+                self.assert_error(self.validate(), "за каталог скилла")
+
+    def test_same_basename_is_not_a_reference(self):
+        (self.skill / "assets" / "diagnostics.md").write_text("extra", encoding="utf-8")
+        self.assert_error(self.validate("--strict"), "ресурс не подключён")
+
+    def test_symlink_outside_skill(self):
+        outside = self.base / "outside.md"
+        outside.write_text("external", encoding="utf-8")
+        link = self.skill / "ref.md"
+        try:
+            link.symlink_to(outside)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        self.write(self.original + "\n[Справка](ref.md)")
+        self.assert_error(self.validate(), "за каталог скилла")
+
+    def test_bad_optional_fields(self):
+        for text in ("approval: null", "checks: []", "checks: null", "checks: [SKILL.md, SKILL.md]"):
+            self.write(self.original.replace("checks:\n  - scripts/check_image_tag.py", text))
+            self.assert_error(self.validate(), "поле " + text.split(":")[0])
 
     def test_missing_skill_file(self):
         self.skill_file.unlink()
@@ -130,6 +167,21 @@ class ValidatorTests(unittest.TestCase):
         proc = self.validate(regress=self.write_regress(REGRESS_ROW))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    def test_old_table_warns_in_strict_mode(self):
+        self.assert_error(self.validate("--strict", regress=self.write_regress(REGRESS_ROW)), "устаревшая")
+
+    def test_missing_regression_kind(self):
+        table = (ROOT / "kit" / "REGRESS.md").read_text(encoding="utf-8")
+        path = self.base / "REGRESS.md"
+        path.write_text(table.replace("| успех |", "| отказ |"), encoding="utf-8")
+        self.assert_error(self.validate(regress=path), "нет активных случаев — успех")
+
+    def test_invalid_test_reference(self):
+        table = (ROOT / "kit" / "REGRESS.md").read_text(encoding="utf-8")
+        path = self.base / "REGRESS.md"
+        path.write_text(table.replace("| вручную |", "| invalid |"), encoding="utf-8")
+        self.assert_error(self.validate(regress=path), "ID теста")
+
     def test_regress_unknown_skill(self):
         row = REGRESS_ROW.replace("example-check-image-tag", "no-such-skill")
         self.assert_error(self.validate(regress=self.write_regress(row)), "нет в каталоге скиллов")
@@ -141,6 +193,13 @@ class ValidatorTests(unittest.TestCase):
     def test_regress_bad_status(self):
         row = REGRESS_ROW.replace("активен", "в работе")
         self.assert_error(self.validate(regress=self.write_regress(row)), "статус")
+
+    def test_regress_calendar_date(self):
+        for date in ("2026-02-29", "2026-13-99", "0000-01-01", "2024-2-29"):
+            row = REGRESS_ROW.replace("2026-12-27", date)
+            self.assert_error(self.validate(regress=self.write_regress(row)), "дата")
+        valid = REGRESS_ROW.replace("2026-12-27", "2024-02-29")
+        self.assertEqual(self.validate(regress=self.write_regress(valid)).returncode, 0)
 
     def test_missing_regress_file(self):
         self.assert_error(self.validate(regress=self.base / "missing.md"), "файл не найден")

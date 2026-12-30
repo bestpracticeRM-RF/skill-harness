@@ -62,6 +62,10 @@ class CheckImageTagTests(unittest.TestCase):
         raw = BASE.replace(WEB, "registry.example.invalid/team/web")
         self.assert_result(run(raw), 1, "web: тег не задан")
 
+    def test_sidecar_missing_tag(self):
+        raw = BASE.replace(SIDECAR, "registry.example.invalid/team/sidecar")
+        self.assert_result(run(raw), 1, "sidecar: тег не задан")
+
     def test_latest_is_violation(self):
         raw = BASE.replace(WEB, "registry.example.invalid/team/web:latest")
         self.assert_result(run(raw), 1, "web: тег latest")
@@ -137,6 +141,21 @@ class CheckImageTagTests(unittest.TestCase):
     def test_invalid_digest(self):
         raw = BASE.replace(WEB, "registry.example.invalid/team/web@sha256:zz")
         self.assert_result(run(raw), 2, "некорректный дайджест")
+
+    def test_truncated_digest(self):
+        self.assert_result(run(BASE.replace(WEB, WEB + "@" + DIGEST[:-1])), 2, "дайджест")
+
+    def test_duplicate_container(self):
+        self.assert_result(run(BASE.replace("name: sidecar", "name: web"), "--container", "web"), 2, "UNKNOWN")
+
+    def test_invalid_arguments_are_one_line(self):
+        proc = subprocess.run([sys.executable, "-I", str(SCRIPT), "--workload", "demo-api"],
+                              input=BASE, text=True, capture_output=True, timeout=60)
+        self.assert_result(proc, 2, "UNKNOWN")
+
+    def test_multiline_name_cannot_change_output(self):
+        raw = BASE.replace("name: web", 'name: "web\\nFAKE_MARKER"').replace(WEB, "web:latest")
+        self.assert_result(run(raw), 2, "UNKNOWN")
 
     def test_missing_image_field(self):
         raw = BASE.replace("          image: " + WEB + "\n", "")

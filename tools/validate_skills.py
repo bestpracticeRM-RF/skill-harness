@@ -10,7 +10,9 @@ import argparse
 import ast
 import re
 import sys
-from pathlib import Path
+from datetime import date as calendar_date
+from pathlib import Path, PureWindowsPath
+from urllib.parse import unquote
 
 try:
     import yaml
@@ -33,7 +35,7 @@ TOOLS = {
     "python": False,
     "helm-render": False,
     "git-read": False,
-    "kubectl-read": False,
+    "kubectl-read": True,
     "write": True,
     "shell": True,
     "git-write": True,
@@ -57,9 +59,20 @@ EFFECTS = ("none", "local", "external")
 MAX_NAME = 64
 MAX_DESCRIPTION = 1024
 MAX_ITEM = 300
-REGRESS_HEADER = "| ID | Скилл | Запрос | Ожидание | Источник | Дата | Статус |"
+LEGACY_HEADER = "| ID | Скилл | Запрос | Ожидание | Источник | Дата | Статус |"
+REGRESS_HEADER = LEGACY_HEADER + " Вид | Тест |"
+CASE_KINDS = {"успех", "отказ", "нет данных"}
+TEST_ID = re.compile(r"test_\w+\.\w+\.test_\w+")
 REGRESS_STATUS = ("активен", "отменён")
 EXTERNAL_LINK_PREFIXES = ("http://", "https://", "mailto:", "#")
+
+
+class ContractLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        data = super().construct_mapping(node, deep=deep)
+        if len(data) != len(node.value):
+            raise ValueError("повтор ключа YAML")
+        return data
 
 
 class Problems:
@@ -86,12 +99,14 @@ def parse_front_matter(text):
     if not lines or lines[0].strip() != "---":
         return None, "", "файл должен начинаться со строки ---"
     for index in range(1, len(lines)):
-        if lines[index].strip() == "---":
+        if lines[index].rstrip() == "---":
             raw = "\n".join(lines[1:index])
             body = "\n".join(lines[index + 1:])
             try:
-                data = yaml.safe_load(raw)
-            except yaml.YAMLError as exc:
+                data = yaml.load(raw, Loader=ContractLoader)
+            except ValueError:
+                return None, body, "front-matter содержит повтор ключа или неверное значение YAML"
+            except (yaml.YAMLError, RecursionError, OverflowError) as exc:
                 return None, body, f"front-matter не разбирается как YAML: {exc.__class__.__name__}"
             if not isinstance(data, dict):
                 return None, body, "front-matter должен быть словарём"
@@ -124,6 +139,18 @@ def check_string_list(data, field, problems, shown):
         if item in seen:
             problems.error(shown, f"поле {field}: дубликат «{item}»")
         seen.add(item)
+
+
+def local_target(skill_dir, name):
+    """Разрешаем переносимые относительные пути только внутри скилла."""
+    if "\\" in name or PureWindowsPath(name).anchor or Path(name).is_absolute():
+        return None
+    try:
+        target = (skill_dir / name).resolve()
+        target.relative_to(skill_dir.resolve())
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return target
 
 
 def check_contract(data, skill_dir, problems, shown):
@@ -185,25 +212,21 @@ def check_contract(data, skill_dir, problems, shown):
     if needs_approval and not (isinstance(approval, list) and approval):
         problems.error(
             shown,
-            "поле approval: обязательно, если effects: external "
-            "или есть инструмент с побочными эффектами",
+            "поле approval: обязательно для внешних эффектов и инструментов с подтверждением",
         )
-    if approval is not None:
+    if "approval" in data:
         check_string_list(data, "approval", problems, shown)
 
     checks = data.get("checks")
-    if checks is not None:
+    if "checks" in data:
+        check_string_list(data, "checks", problems, shown)
         if not isinstance(checks, list):
-            problems.error(shown, "поле checks: нужен список путей")
             return
         for item in checks:
             if not isinstance(item, str) or not item.strip():
-                problems.error(shown, "поле checks: элементы должны быть непустыми строками")
                 continue
-            target = (skill_dir / item).resolve()
-            try:
-                target.relative_to(skill_dir.resolve())
-            except ValueError:
+            target = local_target(skill_dir, item)
+            if target is None:
                 problems.error(shown, f"поле checks: путь выходит за каталог скилла: {item}")
                 continue
             if not target.is_file():
@@ -211,11 +234,11 @@ def check_contract(data, skill_dir, problems, shown):
             elif target.suffix == ".py":
                 try:
                     ast.parse(target.read_text(encoding="utf-8"))
-                except (SyntaxError, UnicodeDecodeError, OSError) as exc:
+                except (SyntaxError, UnicodeDecodeError, OSError, RecursionError) as exc:
                     problems.error(rel(target), f"скрипт не разбирается: {exc.__class__.__name__}")
 
 
-def check_body(body, path, skill_dir, problems, shown):
+def check_body(body, skill_dir, problems, shown):
     if not body.strip():
         problems.error(shown, "тело файла пустое")
         return
@@ -228,15 +251,22 @@ def check_body(body, path, skill_dir, problems, shown):
     for target in LINK_RE.findall(body):
         if target.startswith(EXTERNAL_LINK_PREFIXES):
             continue
-        clean = target.split("#", 1)[0]
+        clean = unquote(target.split("#", 1)[0].split("?", 1)[0])
         if not clean:
             continue
-        linked.add(Path(clean).name)
-        if not (path.parent / clean).exists():
+        local = local_target(skill_dir, clean)
+        if local is None:
+            problems.error(shown, f"ссылка выходит за каталог скилла: {target}")
+        elif not local.exists():
             problems.error(shown, f"ссылка указывает на несуществующий файл: {target}")
+        else:
+            linked.add(local)
 
     for folder_name in ("references", "scripts", "assets"):
         folder = skill_dir / folder_name
+        if folder.is_symlink() and local_target(skill_dir, folder_name) is None:
+            problems.error(shown, f"папка {folder_name} выходит за каталог скилла")
+            continue
         if not folder.is_dir():
             continue
         for item in folder.rglob("*"):
@@ -244,12 +274,15 @@ def check_body(body, path, skill_dir, problems, shown):
                 continue
             if any(part.startswith(".") or part == "__pycache__" for part in item.relative_to(skill_dir).parts):
                 continue
-            if item.name not in linked:
+            if item.resolve() not in linked:
                 problems.warn(rel(item), "ресурс не подключён ссылкой из SKILL.md")
 
 
 def validate_skill(skill_dir, problems):
     path = skill_dir / "SKILL.md"
+    if skill_dir.is_symlink() or path.is_symlink():
+        problems.error(skill_dir.as_posix(), "каталог скилла и SKILL.md не могут быть симлинками")
+        return
     if not path.is_file():
         problems.error(rel(skill_dir), "нет файла SKILL.md")
         return
@@ -262,10 +295,10 @@ def validate_skill(skill_dir, problems):
         problems.error(shown, error)
         return
     check_contract(data, skill_dir, problems, shown)
-    check_body(body, path, skill_dir, problems, shown)
+    check_body(body, skill_dir, problems, shown)
 
 
-def validate_regress(path, skill_names, problems):
+def validate_regress(path, skill_names, problems, cases=None):
     """Проверяет таблицу регрессионных случаев и возвращает скиллы с активными случаями."""
     active = set()
     if not path.is_file():
@@ -275,22 +308,29 @@ def validate_regress(path, skill_names, problems):
     if text is None:
         return active
     shown = rel(path)
-    header_seen = False
+    columns = None
+    kinds = {}
     seen_ids = {}
     for number, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
         if not stripped.startswith("|"):
             continue
-        if stripped == REGRESS_HEADER:
-            header_seen = True
+        if stripped in (REGRESS_HEADER, LEGACY_HEADER):
+            columns = 9 if stripped == REGRESS_HEADER else 7
+            if columns == 7:
+                problems.warn(shown, "устаревшая таблица, добавь колонки Вид и Тест")
             continue
         if set(stripped) <= set("|- "):
             continue
-        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-        if len(cells) != 7:
-            problems.error(shown, f"строка {number}: ожидается 7 колонок")
+        if columns is None:
+            problems.error(shown, f"строка {number}: нет заголовка таблицы перед случаем")
             continue
-        case_id, skill, request, expected, source, date, status = cells
+        cells = [cell.strip() for cell in stripped[1:].removesuffix("|").split("|")]
+        if len(cells) != columns:
+            problems.error(shown, f"строка {number}: ожидается {columns} колонок")
+            continue
+        case_id, skill, request, expected, source, date, status = cells[:7]
+        kind, test = cells[7:] if columns == 9 else (None, "вручную")
         if not ID_RE.match(case_id):
             problems.error(shown, f"строка {number}: идентификатор «{case_id}» не подходит под шаблон R-000")
             continue
@@ -299,20 +339,36 @@ def validate_regress(path, skill_names, problems):
         seen_ids[case_id] = number
         if status not in REGRESS_STATUS:
             problems.error(shown, f"строка {number}: статус должен быть «активен» или «отменён»")
-        if not DATE_RE.match(date):
-            problems.error(shown, f"строка {number}: дата должна быть в формате ГГГГ-ММ-ДД")
+        try:
+            if not DATE_RE.fullmatch(date):
+                raise ValueError
+            calendar_date.fromisoformat(date)
+        except ValueError:
+            problems.error(shown, f"строка {number}: нужна календарная дата ГГГГ-ММ-ДД")
         if not request or not expected or not source:
             problems.error(shown, f"строка {number}: запрос, ожидание и источник не могут быть пустыми")
         if status == "активен":
             active.add(skill)
             if skill not in skill_names:
                 problems.error(shown, f"строка {number}: скилла «{skill}» нет в каталоге скиллов")
-    if not header_seen:
+            if columns == 9:
+                if kind not in CASE_KINDS:
+                    problems.error(shown, f"строка {number}: неизвестный вид случая")
+                if test != "вручную" and not TEST_ID.fullmatch(test):
+                    problems.error(shown, f"строка {number}: нужен ID теста unittest или «вручную»")
+                kinds.setdefault(skill, set()).add(kind)
+            if cases is not None:
+                cases.append(dict(id=case_id, skill=skill, test=test, kind=kind))
+    for skill, present in sorted(kinds.items()):
+        missing = CASE_KINDS - present
+        if missing:
+            problems.error(shown, f"{skill}: нет активных случаев — {', '.join(sorted(missing))}")
+    if not columns:
         problems.error(shown, "нет строки заголовка таблицы в точном виде")
     return active
 
 
-def main(argv=None):
+def main(argv=None, *, cases=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skills-dir", default=str(ROOT / "skills"))
     parser.add_argument("--regress", default=str(ROOT / "kit" / "REGRESS.md"))
@@ -337,7 +393,7 @@ def main(argv=None):
         validate_skill(skill_dir, problems)
 
     if not args.no_regress:
-        active = validate_regress(Path(args.regress), names, problems)
+        active = validate_regress(Path(args.regress), names, problems, cases)
         for name in sorted(names - active):
             problems.warn(f"skills/{name}/SKILL.md", "нет ни одного активного регрессионного случая")
 

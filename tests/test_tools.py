@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,9 @@ class ToolsTests(unittest.TestCase):
         self.base = Path(tmp.name)
         self.skills = self.base / "skills"
         shutil.copytree(EXAMPLE, self.skills / EXAMPLE.name)
+        self.skill_file = self.skills / EXAMPLE.name / "SKILL.md"
+        self.original = self.skill_file.read_text(encoding="utf-8")
+        self.version = re.search(r"^version: [0-9]+$", self.original, flags=re.MULTILINE).group()
         self.journal = self.base / "runs" / "runs.jsonl"
 
     def log(self, *args):
@@ -58,7 +62,7 @@ class ToolsTests(unittest.TestCase):
         lines = self.journal.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 1)
         record = json.loads(lines[0])
-        self.assertEqual(record["version"], 1)
+        self.assertEqual(f"version: {record['version']}", self.version)
         self.assertEqual(record["verdict"], "ok")
         self.assertEqual(record["iterations"], 1)
         self.assertIs(record["human_override"], False)
@@ -103,6 +107,108 @@ class ToolsTests(unittest.TestCase):
         proc = self.log("--skill", EXAMPLE.name, "--request", "x" * 301, "--verdict", "ok")
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn("длиннее", proc.stdout)
+
+    def test_safe_mentions_of_credentials(self):
+        for text in ("проверь, нет ли секрета в рендере", "проверь тег у Secret-манифеста",
+                     "проверь токен доступа", "проверь API key", "проверь пароль"):
+            proc = self.log("--skill", EXAMPLE.name, "--request", text, "--verdict", "ok")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_reject_values_without_echo(self):
+        for text in ('{"token": "FAKE_MARKER"}', "пароль: FAKE_MARKER", "Bearer FAKE_MARKER",
+                     "--api-key FAKE_MARKER", "access_token=FAKE_MARKER", "secret FAKE_MARKER",
+                     "-----BEGIN RSA PRIVATE KEY-----", "https://user:FAKE_MARKER@host.invalid"):
+            with self.subTest(text=text):
+                proc = self.log("--skill", EXAMPLE.name, "--request", text, "--verdict", "ok")
+                self.assertEqual(proc.returncode, 2)
+                self.assertNotIn("FAKE_MARKER", proc.stdout + proc.stderr)
+                self.assertFalse(self.journal.exists())
+
+    def test_reject_path_as_skill(self):
+        proc = self.log("--skill", "../skills/" + EXAMPLE.name, "--request", "test", "--verdict", "ok")
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(self.journal.exists())
+
+    def test_separate_versions_and_neutral_outcomes(self):
+        for v, verdict in [(1, "rejected"), (1, "rejected"), (2, "ok"), (2, "needs-data"), (2, "aborted")]:
+            proc = self.log("--skill", EXAMPLE.name, "--request", "test", "--version", str(v),
+                            "--verdict", verdict)
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+        payload = json.loads(self.report("--window", "2", "--json").stdout)
+        current = payload["skills"][EXAMPLE.name]
+        self.assertFalse(current["degrading"])
+        self.assertEqual((current["version"], current["runs"], current["evaluated"]), (2, 3, 1))
+        self.assertEqual((current["first_try_rate"], current["recent_ok_rate"]), (1, 1))
+        self.assertTrue(payload["versions"][EXAMPLE.name]["1"]["degrading"])
+
+    def test_no_evaluated_runs(self):
+        self.log("--skill", EXAMPLE.name, "--request", "test", "--verdict", "needs-data")
+        item = json.loads(self.report("--json", "--window", "1").stdout)["skills"][EXAMPLE.name]
+        self.assertFalse(item["degrading"])
+        self.assertIsNone(item["first_try_rate"])
+        self.assertIsNone(item["recent_ok_rate"])
+        self.assertIn("недостаточно данных", self.report().stdout)
+
+    def test_empty_json_and_invalid_threshold(self):
+        self.assertEqual(json.loads(self.report("--json").stdout)["records"], 0)
+        for threshold in ("-1", "1.1", "nan"):
+            self.assertEqual(self.report("--threshold", threshold).returncode, 2)
+
+    def test_journal_without_final_newline(self):
+        self.log("--skill", EXAMPLE.name, "--request", "test", "--verdict", "ok")
+        original = self.journal.read_bytes().rstrip()
+        self.journal.write_bytes(original)
+        proc = self.log("--skill", EXAMPLE.name, "--request", "test", "--verdict", "ok")
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertTrue(self.journal.read_bytes().startswith(original + b"\n"))
+        self.assertEqual(json.loads(self.report("--json").stdout)["records"], 2)
+
+    def test_isolate_practice_and_classify_real_rejections(self):
+        args = ["--skill", EXAMPLE.name, "--request", "test"]
+        self.assertEqual(self.log(*args, "--verdict", "rejected", "--failure-class", "spec").returncode, 0)
+        self.assertEqual(self.log(*args, "--verdict", "ok", "--run-kind", "regression").returncode, 0)
+        self.assertEqual(self.log(*args, "--verdict", "ok", "--failure-class", "spec").returncode, 2)
+        live = json.loads(self.report("--json").stdout)
+        self.assertEqual(live["records"], 1)
+        self.assertEqual(live["skills"][EXAMPLE.name]["failure_classes"], {"spec": 1})
+        tests = json.loads(self.report("--json", "--run-kind", "regression").stdout)
+        self.assertEqual(tests["skills"][EXAMPLE.name]["ok"], 1)
+
+    def test_brief_filters_old_and_practice_and_omits_free_text(self):
+        command = [sys.executable, str(ROOT / "tools/revise_brief.py"), "--skill", EXAMPLE.name,
+                   "--journal", str(self.journal), "--skills-dir", str(self.skills)]
+
+        def brief():
+            return subprocess.check_output(command, text=True, timeout=60)
+
+        self.assertIn("Данных для изменения инструкции недостаточно", brief())
+        self.assertFalse(self.journal.exists())
+        for extra in (["--version", "1"], ["--run-kind", "regression"], ["--failure-class", "skill"]):
+            result = self.log("--skill", EXAMPLE.name, "--request", "PRIVATE_REQUEST", "--notes",
+                              "PRIVATE_NOTE", "--verdict", "rejected", *extra)
+            self.assertEqual(result.returncode, 0, result.stdout)
+        text = brief()
+        self.assertIn("Строка 3, причина skill", text)
+        self.assertNotIn("Строка 1", text)
+        self.assertNotIn("Строка 2", text)
+        self.assertIn("R-001", text)
+        self.assertNotIn("PRIVATE_", text)
+
+    def test_invalid_line_does_not_echo_input(self):
+        self.journal.parent.mkdir(parents=True)
+        self.journal.write_text('{"PRIVATE_FIELD": 1}\n{"ts": "first", "ts": "second"}\n', encoding="utf-8")
+        result = self.report("--json")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("PRIVATE_FIELD", result.stdout)
+        self.assertEqual(len(json.loads(result.stdout)["invalid"]), 2)
+
+    def test_front_matter_version_is_yaml(self):
+        args = ["--skill", EXAMPLE.name, "--request", "test", "--verdict", "ok"]
+        self.skill_file.write_text(self.original.replace(self.version, "version: 17  # revision"), encoding="utf-8")
+        self.assertEqual(self.log(*args).returncode, 0)
+        self.assertEqual(json.loads(self.journal.read_text(encoding="utf-8"))["version"], 17)
+        self.skill_file.write_text(self.original.replace(self.version, "version: 1\nversion: 2"), encoding="utf-8")
+        self.assertEqual(self.log(*args).returncode, 2)
 
     def test_report_missing_journal(self):
         proc = self.report()

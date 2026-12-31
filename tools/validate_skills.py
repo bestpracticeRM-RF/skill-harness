@@ -19,8 +19,7 @@ from trigger_similarity import review_overlaps
 try:
     import yaml
 except ImportError:
-    print("ERROR: нужен PyYAML (pip install -r requirements.txt)")
-    sys.exit(2)
+    yaml = None
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -71,12 +70,15 @@ REGRESS_STATUS = ("активен", "отменён")
 EXTERNAL_LINK_PREFIXES = ("http://", "https://", "mailto:", "#")
 
 
-class ContractLoader(yaml.SafeLoader):
-    def construct_mapping(self, node, deep=False):
-        data = super().construct_mapping(node, deep=deep)
-        if len(data) != len(node.value):
-            raise ValueError("повтор ключа YAML")
-        return data
+if yaml is not None:
+    class ContractLoader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            data = super().construct_mapping(node, deep=deep)
+            if len(data) != len(node.value):
+                raise ValueError("повтор ключа YAML")
+            return data
+else:
+    ContractLoader = None
 
 
 class Problems:
@@ -401,6 +403,9 @@ def validate_regress(path, skill_names, problems, cases=None):
 
 
 def main(argv=None, *, cases=None, conflicts_only=False):
+    if yaml is None:
+        print("ERROR: нужен PyYAML (pip install -r requirements.txt)")
+        return 2
     description = "Найти общие и похожие триггеры, проверить поля выбора" if conflicts_only else __doc__
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--skills-dir", default=str(ROOT / "skills"))

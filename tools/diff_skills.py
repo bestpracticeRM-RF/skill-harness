@@ -694,6 +694,8 @@ def render_json(report):
 def main(argv=None):
     try:
         options = parse_args(sys.argv[1:] if argv is None else argv)
+        if validate_skills.yaml is None:
+            raise DiffError("нужен PyYAML (pip install -r requirements.txt)")
         report = run_diff(options)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 0

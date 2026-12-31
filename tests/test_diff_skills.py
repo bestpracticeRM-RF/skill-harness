@@ -89,6 +89,57 @@ class DiffArgumentsTests(unittest.TestCase):
         proc = run_diff(self.dir, ["--base", "HEAD", "--json"], env=env)
         self.assert_code2(proc)
 
+    def test_f5b_missing_pyyaml_in_python(self):
+        script = str(ROOT / "tools" / "diff_skills.py")
+        tools = str(ROOT / "tools")
+        code = (
+            "import runpy,sys;"
+            f"sys.path.insert(0,{tools!r});"
+            f"sys.argv=['diff_skills.py','--base','HEAD','--json'];"
+            f"runpy.run_path({script!r},run_name='__main__')"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", code],
+            cwd=self.dir,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        lines = proc.stderr.strip().splitlines()
+        self.assertEqual(len(lines), 1, proc.stderr)
+        self.assertIn("PyYAML", lines[0])
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertNotIn("Git", proc.stderr)
+
+        help_code = code.replace("'--base','HEAD','--json'", "'--help'")
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", help_code],
+            cwd=self.dir,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("--base", proc.stdout)
+        self.assertEqual(proc.stderr, "")
+
+        validate_code = (
+            "import runpy,sys;"
+            f"sys.path.insert(0,{tools!r});"
+            f"runpy.run_path({str(ROOT / 'tools' / 'validate_skills.py')!r},run_name='__main__')"
+        )
+        validate = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", validate_code],
+            cwd=self.dir,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(validate.returncode, 2)
+        self.assertIn("PyYAML", validate.stdout)
+        self.assertEqual(validate.stderr, "")
 
 
 class DiffGitTests(unittest.TestCase):

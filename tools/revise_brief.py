@@ -8,10 +8,14 @@ import sys
 from log_run import find_skill, read_version
 from runlog import read_journal
 from runs_report import known_skills
+import validate_skills
 from validate_skills import ROOT, Problems, validate_regress
 
 
 def main(argv=None):
+    if validate_skills.yaml is None:
+        print("ERROR: нужен PyYAML (pip install -r requirements.txt)")
+        return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skill", required=True)
     parser.add_argument("--skills-dir", type=Path, default=ROOT / "skills")

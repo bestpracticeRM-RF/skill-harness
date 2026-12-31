@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ const usage = `skill-harness [--root DIR] КОМАНДА [параметры]
   validate   проверить контракты, ссылки и регрессионные случаи
   conflicts  найти общие и похожие триггеры, проверить поля выбора
   check      строгая проверка и запуск unittest из tests/
+  diff       сравнить скиллы между двумя коммитами Git
   log        записать результат одного прогона
   report     показать статистику по версиям
   brief      собрать задание на пересмотр текущей версии
@@ -54,7 +56,7 @@ func run(args []string) int {
 		return 2
 	}
 	if *version {
-		fmt.Println("skill-harness 0.3.1")
+		fmt.Println("skill-harness 0.4.0")
 		return 0
 	}
 	if top.NArg() == 0 {
@@ -78,8 +80,19 @@ func run(args []string) int {
 	if cmd == "log" || cmd == "report" {
 		fs.StringVar(&kind, "run-kind", "real", "real, regression или consistency")
 	}
+	var diffBase, diffHead string
+	var diffJSON bool
+	if cmd == "diff" {
+		fs.SetOutput(io.Discard)
+		fs.Usage = func() {}
+		fs.StringVar(&diffBase, "base", "", "обязательная база сравнения")
+		fs.StringVar(&diffHead, "head", "HEAD", "конечная ревизия")
+		fs.BoolVar(&diffJSON, "json", false, "вывести JSON")
+	}
 	var execute func() int
 	switch cmd {
+	case "diff":
+		execute = func() int { return p.diff(diffBase, diffHead, diffJSON) }
 	case "validate":
 		strict := fs.Bool("strict", false, "считать предупреждения ошибками")
 		skip := fs.Bool("no-regress", false, "пропустить таблицу регрессий")
@@ -92,7 +105,8 @@ func run(args []string) int {
 		fields := map[string]any{}
 		fs.String("request", "", "краткий запрос без секретов")
 		fs.String("verdict", "", "ok, rejected, needs-data или aborted")
-		fs.Int("version", 0, "версия (по умолчанию из SKILL.md)")
+		var versionFlag decimalInt64Flag
+		fs.Var(&versionFlag, "version", "версия (по умолчанию из SKILL.md)")
 		fs.String("branch", "", "ветка")
 		fs.Int("exit-code", 0, "код возврата")
 		fs.String("failure-class", "", "причина отклонения")
@@ -124,7 +138,13 @@ func run(args []string) int {
 	}
 	if err := fs.Parse(top.Args()[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			if cmd == "diff" {
+				fmt.Fprint(os.Stdout, diffUsage)
+			}
 			return 0
+		}
+		if cmd == "diff" {
+			return fail("неверные аргументы")
 		}
 		return 2
 	}
@@ -139,7 +159,9 @@ func run(args []string) int {
 		return fail(err)
 	}
 	p.root = root
-	p.skills = p.resolve(p.skills)
+	if cmd != "diff" {
+		p.skills = p.resolve(p.skills)
+	}
 	if p.regress != "" {
 		p.regress = p.resolve(p.regress)
 	}

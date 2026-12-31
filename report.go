@@ -13,7 +13,7 @@ import (
 )
 
 type summary struct {
-	Version        int            `json:"version"`
+	Version        int64          `json:"version"`
 	Runs           int            `json:"runs"`
 	Evaluated      int            `json:"evaluated"`
 	OK             int            `json:"ok"`
@@ -34,7 +34,7 @@ type payload struct {
 	RunKind  string                     `json:"run_kind"`
 	Records  int                        `json:"records"`
 	Invalid  []issue                    `json:"invalid"`
-	Versions map[string]map[int]summary `json:"versions"`
+	Versions map[string]map[int64]summary `json:"versions"`
 	Skills   map[string]summary         `json:"skills"`
 	Unused   []string                   `json:"unused"`
 	Unknown  []string                   `json:"unknown"`
@@ -101,15 +101,15 @@ func (p paths) report(kind string, window int, threshold float64, asJSON bool) i
 	if err != nil {
 		return fail(err)
 	}
-	out := payload{Journal: p.journal, RunKind: kind, Invalid: issues, Skills: map[string]summary{}, Versions: map[string]map[int]summary{}, Unused: []string{}, Unknown: []string{}}
-	groups := map[string]map[int][]record{}
+	out := payload{Journal: p.journal, RunKind: kind, Invalid: issues, Skills: map[string]summary{}, Versions: map[string]map[int64]summary{}, Unused: []string{}, Unknown: []string{}}
+	groups := map[string]map[int64][]record{}
 	for _, r := range rows {
 		if r.RunKind != kind {
 			continue
 		}
 		out.Records++
 		if groups[r.Skill] == nil {
-			groups[r.Skill] = map[int][]record{}
+			groups[r.Skill] = map[int64][]record{}
 		}
 		groups[r.Skill][r.Version] = append(groups[r.Skill][r.Version], r)
 	}
@@ -117,7 +117,7 @@ func (p paths) report(kind string, window int, threshold float64, asJSON bool) i
 		if !known[name] {
 			out.Unknown = append(out.Unknown, name)
 		}
-		out.Versions[name] = map[int]summary{}
+		out.Versions[name] = map[int64]summary{}
 		for version, records := range groups[name] {
 			item := summarize(records, window, threshold)
 			out.Versions[name][version] = item

@@ -8,6 +8,7 @@ SCRIPTS = {
     "check": "check.py",
     "conflicts": "conflicts.py",
     "validate": "validate_skills.py",
+    "diff": "diff_skills.py",
     "log": "log_run.py",
     "report": "runs_report.py",
     "brief": "revise_brief.py",

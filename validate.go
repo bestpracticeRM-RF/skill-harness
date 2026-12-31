@@ -13,7 +13,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"go.yaml.in/yaml/v3"
 	"golang.org/x/text/cases"
 )
 
@@ -67,27 +66,15 @@ func readText(path string) (string, error) {
 	return strings.ReplaceAll(string(b), "\r\n", "\n"), nil
 }
 
-// PyYAML resolves plain YAML 1.1 booleans. Quoted and explicitly tagged
-// strings must stay strings, including in the approval list.
-func matchPythonBooleans(node *yaml.Node) {
-	if node.Kind == yaml.ScalarNode && node.Style == 0 && node.Tag == "!!str" {
-		switch node.Value {
-		case "yes", "Yes", "YES", "on", "On", "ON":
-			node.Tag, node.Value = "!!bool", "true"
-		case "no", "No", "NO", "off", "Off", "OFF":
-			node.Tag, node.Value = "!!bool", "false"
-		}
-	}
-	for _, child := range node.Content {
-		matchPythonBooleans(child)
-	}
-}
-
 func frontMatter(path string) (map[string]any, string, error) {
 	text, err := readText(path)
 	if err != nil {
 		return nil, "", err
 	}
+	return frontMatterText(text)
+}
+
+func frontMatterText(text string) (map[string]any, string, error) {
 	lines := strings.Split(text, "\n")
 	if strings.TrimSpace(lines[0]) != "---" {
 		return nil, "", errors.New("файл должен начинаться со строки ---")
@@ -96,21 +83,12 @@ func frontMatter(path string) (map[string]any, string, error) {
 		if strings.TrimRight(lines[i], " \t") != "---" {
 			continue
 		}
-		var data map[string]any
-		var document yaml.Node
-		err := yaml.Unmarshal([]byte(strings.Join(lines[1:i], "\n")), &document)
-		if err == nil {
-			matchPythonBooleans(&document)
-			err = document.Decode(&data)
-		}
+		data, err := decodeYAMLMapping(strings.Join(lines[1:i], "\n"))
 		if err != nil {
-			if strings.Contains(err.Error(), "already defined") {
-				return nil, "", errors.New("front-matter содержит повтор ключа YAML")
-			}
-			return nil, "", errors.New("front-matter не разбирается как YAML")
+			return nil, "", err
 		}
 		if data == nil {
-			return nil, "", errors.New("front-matter должен быть словарём")
+			return nil, "", errYAMLNotMap
 		}
 		return data, strings.Join(lines[i+1:], "\n"), nil
 	}
@@ -140,7 +118,7 @@ func (p paths) skillFile(name string) (string, error) {
 	return path, nil
 }
 
-func readVersion(path string) (int, error) {
+func readVersion(path string) (int64, error) {
 	data, _, err := frontMatter(path)
 	if err != nil {
 		return 0, err
@@ -148,8 +126,8 @@ func readVersion(path string) (int, error) {
 	if data["name"] != filepath.Base(filepath.Dir(path)) {
 		return 0, errors.New("поле name не совпадает с каталогом")
 	}
-	v, ok := data["version"].(int)
-	if !ok || v < 1 {
+	v, ok := versionValue(data["version"])
+	if !ok {
 		return 0, errors.New("нужна целочисленная версия от 1")
 	}
 	return v, nil
@@ -228,6 +206,10 @@ func (p *problems) selection(path string, data map[string]any) skillSelection {
 }
 
 func (p *problems) contract(path string, data map[string]any) skillSelection {
+	return p.contractData(path, filepath.Base(filepath.Dir(path)), data, true)
+}
+
+func (p *problems) contractData(path, dirName string, data map[string]any, checkFiles bool) skillSelection {
 	for _, key := range slices.Sorted(maps.Keys(data)) {
 		if !slices.Contains(required, key) && !slices.Contains(optional, key) {
 			p.err(path, "неизвестное поле контракта: %s", key)
@@ -243,7 +225,7 @@ func (p *problems) contract(path string, data map[string]any) skillSelection {
 		if !validName(name) {
 			p.err(path, "поле name: нужны строчные латинские буквы и цифры, разделённые одиночными дефисами, до 64 символов")
 		}
-		if name != filepath.Base(filepath.Dir(path)) {
+		if name != dirName {
 			p.err(path, "поле name не совпадает с именем каталога")
 		}
 	}
@@ -259,7 +241,7 @@ func (p *problems) contract(path string, data map[string]any) skillSelection {
 		}
 	}
 	if value, ok := data["version"]; ok {
-		if v, ok := value.(int); !ok || v < 1 {
+		if _, ok := versionValue(value); !ok {
 			p.err(path, "поле version: нужно целое число не меньше 1")
 		}
 	}
@@ -284,15 +266,17 @@ func (p *problems) contract(path string, data map[string]any) skillSelection {
 	if _, present := data["approval"]; approval && !present {
 		p.err(path, "поле approval: обязательно для внешних эффектов и инструментов с подтверждением")
 	}
-	for _, check := range lists["checks"] {
-		target, ok := localTarget(filepath.Dir(path), check)
-		switch {
-		case !ok:
-			p.err(path, "поле checks: путь выходит за каталог скилла: %s", check)
-		case !regular(target):
-			p.err(path, "поле checks: файл не найден: %s", check)
-		case filepath.Ext(target) == ".py":
-			p.checkSyntax(target)
+	if checkFiles {
+		for _, check := range lists["checks"] {
+			target, ok := localTarget(filepath.Dir(path), check)
+			switch {
+			case !ok:
+				p.err(path, "поле checks: путь выходит за каталог скилла: %s", check)
+			case !regular(target):
+				p.err(path, "поле checks: файл не найден: %s", check)
+			case filepath.Ext(target) == ".py":
+				p.checkSyntax(target)
+			}
 		}
 	}
 	return p.selection(path, data)

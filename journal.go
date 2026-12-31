@@ -27,7 +27,7 @@ var (
 type record struct {
 	TS            string  `json:"ts"`
 	Skill         string  `json:"skill"`
-	Version       int     `json:"version"`
+	Version       int64   `json:"version"`
 	Request       string  `json:"request"`
 	Branch        *string `json:"branch"`
 	ExitCode      *int    `json:"exit_code"`
@@ -112,10 +112,11 @@ func validateRecord(data map[string]any) (record, error) {
 	if !validName(r.Skill) {
 		return r, errors.New("поле skill: требуется имя скилла без пути")
 	}
-	r.Version, _ = data["version"].(int)
-	if r.Version < 1 {
+	version, ok := versionValue(data["version"])
+	if !ok {
 		return r, errors.New("поле version: нужно целое число не меньше 1")
 	}
+	r.Version = version
 	req, err := checkText("request", data["request"], true)
 	if err != nil {
 		return r, err
@@ -203,7 +204,11 @@ func parseRow(line []byte) (record, error) {
 			return zero, invalid
 		}
 		if number, ok := value.(json.Number); ok {
-			if i, err := strconv.Atoi(number.String()); err == nil {
+			if name == "version" {
+				if i, err := strconv.ParseInt(number.String(), 10, 64); err == nil {
+					value = i
+				}
+			} else if i, err := strconv.Atoi(number.String()); err == nil {
 				value = i
 			}
 		}

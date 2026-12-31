@@ -15,12 +15,12 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote
 
 from trigger_similarity import review_overlaps
+from version_limit import VERSION_MAX, valid_version
 
 try:
     import yaml
 except ImportError:
-    print("ERROR: нужен PyYAML (pip install -r requirements.txt)")
-    sys.exit(2)
+    yaml = None
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -71,12 +71,15 @@ REGRESS_STATUS = ("активен", "отменён")
 EXTERNAL_LINK_PREFIXES = ("http://", "https://", "mailto:", "#")
 
 
-class ContractLoader(yaml.SafeLoader):
-    def construct_mapping(self, node, deep=False):
-        data = super().construct_mapping(node, deep=deep)
-        if len(data) != len(node.value):
-            raise ValueError("повтор ключа YAML")
-        return data
+if yaml is not None:
+    class ContractLoader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            data = super().construct_mapping(node, deep=deep)
+            if len(data) != len(node.value):
+                raise ValueError("повтор ключа YAML")
+            return data
+else:
+    ContractLoader = None
 
 
 class Problems:
@@ -102,18 +105,20 @@ def rel(path):
 
 def parse_front_matter(text):
     """Возвращает (словарь, тело, ошибка или None)."""
-    lines = text.splitlines()
+    if yaml is None:
+        return None, "", "нужен PyYAML (pip install -r requirements.txt)"
+    lines = text.replace("\r\n", "\n").split("\n")
     if not lines or lines[0].strip() != "---":
         return None, "", "файл должен начинаться со строки ---"
     for index in range(1, len(lines)):
-        if lines[index].rstrip() == "---":
+        if lines[index].rstrip(" \t") == "---":
             raw = "\n".join(lines[1:index])
             body = "\n".join(lines[index + 1:])
             try:
                 data = yaml.load(raw, Loader=ContractLoader)
             except ValueError:
                 return None, body, "front-matter содержит повтор ключа или неверное значение YAML"
-            except (yaml.YAMLError, RecursionError, OverflowError) as exc:
+            except Exception as exc:
                 return None, body, f"front-matter не разбирается как YAML: {exc.__class__.__name__}"
             if not isinstance(data, dict):
                 return None, body, "front-matter должен быть словарём"
@@ -160,7 +165,7 @@ def local_target(skill_dir, name):
     return target
 
 
-def check_contract(data, skill_dir, problems, shown):
+def check_contract(data, skill_dir, problems, shown, *, check_files=True):
     for key in data:
         if key not in REQUIRED + OPTIONAL:
             problems.error(shown, f"неизвестное поле контракта: {key}")
@@ -195,7 +200,7 @@ def check_contract(data, skill_dir, problems, shown):
 
     if "version" in data:
         version = data["version"]
-        if type(version) is not int or version < 1:
+        if not valid_version(version):
             problems.error(shown, "поле version: нужно целое число не меньше 1")
 
     effects = data.get("effects")
@@ -229,7 +234,7 @@ def check_contract(data, skill_dir, problems, shown):
     checks = data.get("checks")
     if "checks" in data:
         check_string_list(data, "checks", problems, shown)
-        if not isinstance(checks, list):
+        if not check_files or not isinstance(checks, list):
             return selection
         for item in checks:
             if not isinstance(item, str) or not item.strip():
@@ -401,6 +406,9 @@ def validate_regress(path, skill_names, problems, cases=None):
 
 
 def main(argv=None, *, cases=None, conflicts_only=False):
+    if yaml is None:
+        print("ERROR: нужен PyYAML (pip install -r requirements.txt)")
+        return 2
     description = "Найти общие и похожие триггеры, проверить поля выбора" if conflicts_only else __doc__
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--skills-dir", default=str(ROOT / "skills"))

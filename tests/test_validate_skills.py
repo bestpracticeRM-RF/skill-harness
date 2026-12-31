@@ -349,6 +349,25 @@ class ValidatorTests(unittest.TestCase):
         strict = self.validate("--strict")
         self.assertEqual(strict.returncode, 1, strict.stdout + strict.stderr)
 
+    def test_invalid_yaml_collection_tags_and_constructors(self):
+        tools_block = 'allowed_tools:\n  - read\n  - python'
+        cases = [
+            self.original.replace(tools_block, "allowed_tools: !!str [read, python]", 1),
+            self.original.replace(tools_block, "allowed_tools: !typo [read, python]", 1),
+            re.sub(r"^description:.*$", "description: !!bool what", self.original,
+                   count=1, flags=re.MULTILINE),
+            re.sub(r'^version:.*$', 'version: !!int ""', self.original,
+                   count=1, flags=re.MULTILINE),
+        ]
+        for text in cases:
+            with self.subTest(snippet=text.splitlines()[8:12]):
+                self.write(text)
+                self.assert_error(self.validate(), "YAML")
+        self.write(self.original.replace(tools_block,
+                                         "allowed_tools: !!seq [read, python]", 1))
+        proc = self.validate()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

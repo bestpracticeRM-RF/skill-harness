@@ -1,6 +1,7 @@
 """Compare both implementations on local fixtures; no real journal or model calls."""
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 import shutil
@@ -9,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+import diff_fixture as fx
+import scale_fixture
 from harness_cli import ROOT, SCRIPTS
 from regress_fixtures import write_regress_subset
 
@@ -153,6 +156,416 @@ class Compatibility(unittest.TestCase):
             file.write_text(text, encoding="utf-8")
             py, go = self.both("validate", "--strict", status=code)
             self.assertEqual(py, go)
+
+    def diff_both(self, repo, *args, expected=None, env=None):
+        root = repo.root if hasattr(repo, "root") else repo
+        commands = (
+            [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS["diff"])],
+            [str(self.binary), "diff"],
+        )
+        results = []
+        for prefix in commands:
+            proc = subprocess.run(
+                [*prefix, "--root", str(root), *args],
+                text=True,
+                capture_output=True,
+                timeout=120,
+                env=env,
+            )
+            if expected is not None:
+                self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
+            results.append(proc)
+        self.assertEqual(results[0].returncode, results[1].returncode, results[0].stderr + results[1].stderr)
+        self.assertEqual(results[0].stderr, results[1].stderr)
+        return results
+
+    def test_diff_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: проверка совместимости diff пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = fx.GitRepo(Path(tmp.name) / "repo with space")
+        fx.write_skill(repo, "demo", version=1, forbidden=("A", "B"), triggers=("t1",))
+        fx.write_skill(repo, "other", version=1)
+        base = repo.commit("base")
+        fx.write_skill(repo, "demo", version=1, forbidden=("A",),
+                       triggers=("t2",), description="Новое")
+        fx.write_skill(repo, "other", version=2, description="Обновлено")
+        fx.write_skill(repo, "new", version=2)
+        head = repo.commit("head")
+        for extra in ((), ("--json",)):
+            py, go = self.diff_both(repo, "--base", base, "--head", head, *extra, expected=1)
+            self.assertEqual(py.stdout, go.stdout)
+            if extra:
+                self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+            else:
+                self.assertIn("FORBIDDEN_REMOVED", go.stdout)
+                self.assertIn("SELECTION_CHANGED", go.stdout)
+
+        for args in (
+            ([], 2),
+            (["--base", "-x"], 2),
+            (["--base", "missing-rev"], 2),
+            (["--base", base, "--head", head, "--skills-dir", "../x"], 2),
+        ):
+            py, go = self.diff_both(repo, *args[0], expected=args[1])
+            self.assertEqual(py.stdout, "")
+            self.assertEqual(go.stdout, "")
+            self.assertEqual(py.stderr, go.stderr)
+
+    def test_diff_scale_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: масштабная проверка diff пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "scale"
+        project = scale_fixture.build_project(root, 100, include_tools=False)
+        repo = fx.GitRepo(root)
+        base = repo.commit("base")
+        for index, mode in ((1, "accepted"), (50, "no_bump"), (100, "selection")):
+            name = project.skill_names()[index - 1]
+            path = root / "skills" / name / "SKILL.md"
+            text = path.read_text(encoding="utf-8")
+            if mode == "accepted":
+                text = text.replace("version: 1", "version: 2", 1)
+                text = text.replace('description: "', 'description: "Обновлено. ', 1)
+            elif mode == "no_bump":
+                text = text.replace('description: "', 'description: "Изменено. ', 1)
+            else:
+                lines = text.splitlines(True)
+                start = lines.index("triggers:\n")
+                lines[start + 1] = '  - "изменённый триггер 100"\n'
+                text = "".join(lines).replace("version: 1", "version: 2", 1)
+            path.write_text(text, encoding="utf-8")
+        head = repo.commit("head")
+        py, go = self.diff_both(repo, "--base", base, "--head", head, "--json", expected=1)
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+        self.assertEqual([s["name"] for s in json.loads(go.stdout)["skills"]],
+                         ["synthetic-skill-001", "synthetic-skill-050", "synthetic-skill-100"])
+        py, go = self.diff_both(repo, "--base", base, "--head", head, expected=1)
+        self.assertEqual(py.stdout, go.stdout)
+
+    def test_diff_git_isolation_and_replace_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: проверка изоляции Git пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo_a = fx.GitRepo(Path(tmp.name) / "A")
+        fx.write_skill(repo_a, "demo", version=1, forbidden=("A", "B"))
+        base_a = repo_a.commit("base")
+        fx.write_skill(repo_a, "demo", version=1, forbidden=("A",))
+        head_a = repo_a.commit("head")
+        repo_b = fx.GitRepo(Path(tmp.name) / "B")
+        repo_b.write("README.md", "B\n")
+        repo_b.commit("base")
+        repo_b.commit("head", allow_empty=True)
+        clean = self.diff_both(repo_a, "--base", base_a, "--head", head_a, "--json", expected=1)
+        self.assertEqual(json.loads(clean[0].stdout), json.loads(clean[1].stdout))
+        env = os.environ.copy()
+        env["GIT_DIR"] = str(repo_b.root / ".git")
+        env["GIT_WORK_TREE"] = str(repo_b.root)
+        isolated = self.diff_both(
+            repo_a, "--base", "HEAD~1", "--head", "HEAD", "--json", expected=1, env=env
+        )
+        self.assertEqual(json.loads(isolated[0].stdout), json.loads(isolated[1].stdout))
+        self.assertEqual(json.loads(isolated[1].stdout), json.loads(clean[1].stdout))
+        text_clean = self.diff_both(repo_a, "--base", base_a, "--head", head_a, expected=1)
+        text_iso = self.diff_both(
+            repo_a, "--base", "HEAD~1", "--head", "HEAD", expected=1, env=env
+        )
+        self.assertEqual(text_iso[0].stdout, text_iso[1].stdout)
+        self.assertEqual(text_iso[1].stdout, text_clean[1].stdout)
+
+        repo_c = fx.GitRepo(Path(tmp.name) / "C")
+        fx.write_skill(repo_c, "demo", version=1, forbidden=("A", "B"))
+        base_c = repo_c.commit("base")
+        fx.write_skill(repo_c, "demo", version=1, forbidden=("A",))
+        head_c = repo_c.commit("head")
+        control_json = self.diff_both(
+            repo_c, "--base", base_c, "--head", head_c, "--json", expected=1
+        )
+        fx.run_git(repo_c.root, "replace", head_c, base_c)
+        env = os.environ.copy()
+        env["GIT_NO_REPLACE_OBJECTS"] = "0"
+        replaced = self.diff_both(
+            repo_c, "--base", base_c, "--head", head_c, "--json", expected=1, env=env
+        )
+        self.assertEqual(json.loads(replaced[0].stdout), json.loads(replaced[1].stdout))
+        self.assertEqual(json.loads(replaced[1].stdout), json.loads(control_json[1].stdout))
+        control_text = self.diff_both(repo_c, "--base", base_c, "--head", head_c, expected=1)
+        replaced_text = self.diff_both(
+            repo_c, "--base", base_c, "--head", head_c, expected=1, env=env
+        )
+        self.assertEqual(replaced_text[0].stdout, replaced_text[1].stdout)
+        self.assertEqual(replaced_text[1].stdout, control_text[1].stdout)
+
+    def test_diff_paths_and_control_chars_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: проверка путей diff пропущена")
+        if os.name != "posix":
+            self.skipTest("Файловая система без байтовых/управляющих имён: проверка пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = fx.GitRepo(Path(tmp.name) / "bytes")
+        fx.write_skill(repo, "demo", version=1)
+        first = b"skills/demo/assets/a-\xfe"
+        second = b"skills/demo/assets/a-\xff"
+        try:
+            repo.write_raw(first, b"one")
+            repo.write_raw(second, b"two")
+        except OSError as exc:
+            self.skipTest(f"Файловая система не поддерживает байтовые имена: {exc}")
+        base = repo.commit("base")
+        repo.write_raw(first, b"changed")
+        head = repo.commit("head")
+        py_json, go_json = self.diff_both(
+            repo, "--base", base, "--head", head, "--json", expected=1
+        )
+        self.assertEqual(json.loads(py_json.stdout), json.loads(go_json.stdout))
+        py_text, go_text = self.diff_both(repo, "--base", base, "--head", head, expected=1)
+        self.assertEqual(py_text.stdout, go_text.stdout)
+        self.assertEqual(json.loads(go_json.stdout)["skills"][0]["changed_files"],
+                         ["assets/a-\\xfe"])
+
+        repo2 = fx.GitRepo(Path(tmp.name) / "controls")
+        fx.write_skill(repo2, "demo", version=1)
+        names = [
+            "assets/c1-\u0085-name.txt",
+            "assets/c1-\u009b-name.txt",
+            "assets/back-\\-name.txt",
+            "assets/файл-1.txt",
+            "assets/same-\u0085",
+        ]
+        for index, rel in enumerate(names):
+            repo2.write(f"skills/demo/{rel}", f"v{index}".encode("utf-8"))
+        raw_invalid = b"skills/demo/assets/same-\x85"
+        try:
+            repo2.write_raw(raw_invalid, b"v")
+        except OSError as exc:
+            self.skipTest(f"Файловая система не поддерживает байтовые имена: {exc}")
+        base2 = repo2.commit("base")
+        for index, rel in enumerate(names):
+            repo2.write(f"skills/demo/{rel}", f"n{index}".encode("utf-8"))
+        repo2.write_raw(raw_invalid, b"n")
+        fx.write_skill(repo2, "demo", version=2)
+        head2 = repo2.commit("head")
+        py_json, go_json = self.diff_both(
+            repo2, "--base", base2, "--head", head2, "--json", expected=0
+        )
+        self.assertEqual(json.loads(py_json.stdout), json.loads(go_json.stdout))
+        py_text, go_text = self.diff_both(repo2, "--base", base2, "--head", head2, expected=0)
+        self.assertEqual(py_text.stdout, go_text.stdout)
+        for output in (py_json.stdout, go_json.stdout, py_text.stdout, go_text.stdout):
+            data = output.encode("utf-8")
+            self.assertNotIn(b"\xc2\x85", data)
+            self.assertNotIn(b"\xc2\x9b", data)
+        changed = json.loads(go_json.stdout)["skills"][0]["changed_files"]
+        self.assertIn("assets/same-\u0085", changed)
+        self.assertIn("assets/same-" + "\\x85", changed)
+        self.assertNotEqual("assets/same-\u0085", "assets/same-" + "\\x85")
+
+    def test_diff_yaml_types_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: проверка YAML diff пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        valid = fx.make_skill("demo", version=1)
+        invalid_cases = [
+            lambda text: text.replace("version: 1", "version: 0o2", 1),
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                'description: "Проверка demo"', "description: 12:30", 1),
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                "name: demo", "name: !!binary ZGVtbw==", 1),
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                "effects: none", "effects: none\nnull: 1", 1),
+            lambda text: text.replace("version: 1", "version: 1\n<<: {version: 2}", 1),
+            lambda text: text.replace(
+                'allowed_tools:\n  - "read"', "allowed_tools: !!str [read]", 1),
+            lambda text: text.replace(
+                'allowed_tools:\n  - "read"', "allowed_tools: !typo [read]", 1),
+            lambda text: text.replace(
+                'description: "Проверка demo"', "description: !!bool what", 1),
+            lambda text: text.replace("version: 1", 'version: !!int ""', 1),
+            lambda text: text.replace("version: 1", "version: 307445734561825860:18", 1),
+            lambda text: text.replace("version: 1", "version: 153722867280912930:08", 1),
+            lambda text: text.replace("version: 1", "version: 9223372036854775808", 1),
+            lambda text: text.replace("version: 1", 'version: " 2 "', 1),
+            lambda text: text.replace("version: 1", 'version: !!str "2"', 1),
+            lambda text: text.replace("version: 1", 'version: !!int "   "', 1),
+            lambda text: text.replace("version: 1", 'version: !!int "+++2"', 1),
+            lambda text: text.replace("version: 1", 'version: !!int "0o+2"', 1),
+            lambda text: text.replace("version: 1", 'version: !!int "0o 2"', 1),
+            lambda text: text.replace("version: 1", "version: true", 1),
+            lambda text: text.replace("version: 1", "version: 2.0", 1),
+            lambda text: text.replace("version: 1", "version: 0", 1),
+            lambda text: text.replace("version: 1", "version: -1", 1),
+        ]
+        for index, mutate in enumerate(invalid_cases):
+            with self.subTest(case=index):
+                repo = fx.GitRepo(Path(tmp.name) / f"invalid-{index}")
+                fx.write_skill(repo, "demo", valid)
+                base = repo.commit("base")
+                fx.write_skill(repo, "demo", mutate(valid))
+                head = repo.commit("head")
+                py, go = self.diff_both(
+                    repo, "--base", base, "--head", head, "--json", expected=1
+                )
+                self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+                py_text, go_text = self.diff_both(
+                    repo, "--base", base, "--head", head, expected=1
+                )
+                self.assertEqual(py_text.stdout, go_text.stdout)
+        positive_cases = [
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                'description: "Проверка demo"', 'description: "12:30"', 1),
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                'description: "Проверка demo"', "description: !!str 12:30", 1),
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                'allowed_tools:\n  - "read"', "allowed_tools: !!seq [read]", 1).replace(
+                'description: "Проверка demo"', 'description: "Другое"', 1),
+            lambda text: text.replace("version: 1", 'version: !!int " 2 "', 1).replace(
+                'description: "Проверка demo"', 'description: "Другое"', 1),
+            lambda text: text.replace("version: 1", 'version: !!int "+2"', 1).replace(
+                'description: "Проверка demo"', 'description: "Другое"', 1),
+            lambda text: text.replace("version: 1", 'version: !!int "0o2"', 1).replace(
+                'description: "Проверка demo"', 'description: "Другое"', 1),
+        ]
+        for index, mutate in enumerate(positive_cases):
+            with self.subTest(positive=index):
+                repo = fx.GitRepo(Path(tmp.name) / f"positive-{index}")
+                fx.write_skill(repo, "demo", valid)
+                base = repo.commit("base")
+                fx.write_skill(repo, "demo", mutate(valid))
+                head = repo.commit("head")
+                py, go = self.diff_both(
+                    repo, "--base", base, "--head", head, "--json", expected=0
+                )
+                self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+                py_text, go_text = self.diff_both(
+                    repo, "--base", base, "--head", head, expected=0
+                )
+                self.assertEqual(py_text.stdout, go_text.stdout)
+
+    def test_diff_version_overflow_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: проверка переполнения версии пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        maximum = 9223372036854775807
+        repo = fx.GitRepo(Path(tmp.name) / "overflow")
+        fx.write_skill(repo, "demo", version=maximum)
+        base = repo.commit("base")
+        fx.write_skill(repo, "demo", version=maximum, description="Новое")
+        head = repo.commit("head")
+        py, go = self.diff_both(
+            repo, "--base", base, "--head", head, "--json", expected=1
+        )
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+        py_text, go_text = self.diff_both(
+            repo, "--base", base, "--head", head, expected=1
+        )
+        self.assertEqual(py_text.stdout, go_text.stdout)
+
+        repo = fx.GitRepo(Path(tmp.name) / "sexagesimal-max")
+        fx.write_skill(repo, "demo", version=maximum - 1)
+        base = repo.commit("base")
+        text = fx.make_skill("demo", version=maximum - 1, description="Новое")
+        text = text.replace(f"version: {maximum - 1}",
+                            "version: 153722867280912930:07", 1)
+        fx.write_skill(repo, "demo", text)
+        head = repo.commit("head")
+        py, go = self.diff_both(
+            repo, "--base", base, "--head", head, "--json", expected=0
+        )
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+        self.assertEqual(json.loads(go.stdout)["skills"][0]["head_version"], maximum)
+        py_text, go_text = self.diff_both(
+            repo, "--base", base, "--head", head, expected=0
+        )
+        self.assertEqual(py_text.stdout, go_text.stdout)
+
+    def test_version_limits_commands_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: проверка команд version пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        skills = root / "skills"
+        skills.mkdir()
+        (skills / "demo").mkdir()
+        valid_text = fx.make_skill("demo", version=1)
+        invalid_text = valid_text.replace("version: 1", "version: 9223372036854775808", 1)
+        maximum = 9223372036854775807
+        prefixes = {
+            "py": lambda command: [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS[command])],
+            "go": lambda command: [str(self.binary), command],
+        }
+
+        def run(prefix, command, *args):
+            return subprocess.run(
+                [*prefixes[prefix](command), *args],
+                text=True, capture_output=True, timeout=60,
+            )
+
+        (skills / "demo" / "SKILL.md").write_text(invalid_text, encoding="utf-8")
+        results = [
+            run(prefix, "validate", "--no-regress", "--skills-dir", str(skills))
+            for prefix in ("py", "go")
+        ]
+        self.assertEqual([proc.returncode for proc in results], [1, 1])
+
+        for label, prefix in (("py", "py"), ("go", "go")):
+            (skills / "demo" / "SKILL.md").write_text(valid_text, encoding="utf-8")
+            journal = root / f"{label}.jsonl"
+            proc = run(
+                prefix, "log", "--skills-dir", str(skills), "--journal", str(journal),
+                "--skill", "demo", "--request", "x", "--verdict", "ok",
+                "--version", str(maximum),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            row = json.loads(journal.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(row["version"], maximum)
+
+        for label, prefix in (("py", "py"), ("go", "go")):
+            for raw_version in ("010", "1_0"):
+                (skills / "demo" / "SKILL.md").write_text(valid_text, encoding="utf-8")
+                journal = root / f"{label}-{raw_version}.jsonl"
+                proc = run(
+                    prefix, "log", "--skills-dir", str(skills), "--journal", str(journal),
+                    "--skill", "demo", "--request", "x", "--verdict", "ok",
+                    "--version", raw_version,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                row = json.loads(journal.read_text(encoding="utf-8").splitlines()[0])
+                self.assertEqual(row["version"], 10)
+
+        (skills / "demo" / "SKILL.md").write_text(invalid_text, encoding="utf-8")
+        results = [
+            run(prefix, "brief", "--skill", "demo", "--skills-dir", str(skills),
+                "--regress", str(root / "REGRESS.md"),
+                "--journal", str(root / "brief.jsonl"))
+            for prefix in ("py", "go")
+        ]
+        self.assertEqual([proc.returncode for proc in results], [2, 2])
+        self.assertNotIn("Traceback", results[0].stderr)
+
+        journal = root / "report.jsonl"
+        rows = [
+            {"ts": "2026-01-01T00:00:00Z", "skill": "demo", "version": maximum,
+             "request": "max", "verdict": "ok"},
+            {"ts": "2026-01-01T00:01:00Z", "skill": "demo", "version": maximum + 1,
+             "request": "bad", "verdict": "ok"},
+            {"ts": "2026-01-01T00:02:00Z", "skill": "demo", "version": 1,
+             "request": "one", "verdict": "ok"},
+        ]
+        journal.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+        results = [
+            run(prefix, "report", "--journal", str(journal), "--skills-dir", str(skills),
+                "--json")
+            for prefix in ("py", "go")
+        ]
+        self.assertEqual([proc.returncode for proc in results], [1, 1])
+        self.assertEqual(json.loads(results[0].stdout), json.loads(results[1].stdout))
 
 
 if __name__ == "__main__":

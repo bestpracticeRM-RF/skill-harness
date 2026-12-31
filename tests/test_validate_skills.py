@@ -232,6 +232,53 @@ class ValidatorTests(unittest.TestCase):
         for proc in (self.conflicts(), self.validate("--strict")):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    def test_semantic_review_is_nonblocking_at_threshold(self):
+        self.add_skill("pod-logs", ["покажи логи пода"], ["удали под"])
+        self.add_skill("container-logs", ["выведи логи контейнера"], ["удали контейнер"])
+        for proc in (self.conflicts(), self.validate(), self.validate("--strict")):
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(proc.stdout.count("REVIEW "), 1)
+            self.assertIn("похожие триггеры (75%) — container-logs «выведи логи контейнера», "
+                          "pod-logs «покажи логи пода»", proc.stdout)
+            self.assertIn("на ревью: 1", proc.stdout)
+
+    def test_semantic_review_prefers_best_pair_and_orders_results(self):
+        self.add_skill("alpha", ["покажи логи пода", "проверь статус сервиса"], ["запрос"])
+        self.add_skill("beta", ["выведи логи контейнера", "check service status!"], ["запрос"])
+        self.add_skill("gamma", ["get logs of the pod"], ["запрос"])
+        proc = self.conflicts()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        hints = [row.split("триггеры ")[1] for row in proc.stdout.splitlines() if row.startswith("REVIEW ")]
+        self.assertEqual(hints, [
+            "(100%) — alpha «проверь статус сервиса», beta «check service status!»",
+            "(100%) — alpha «покажи логи пода», gamma «get logs of the pod»",
+            "(75%) — beta «выведи логи контейнера», gamma «get logs of the pod»",
+        ])
+
+    def test_no_review_for_explicit_boundary_or_different_intent(self):
+        self.add_skill("alpha", ["покажи логи пода", "лог", "проверь кластер"], ["show pod logs"])
+        self.add_skill("beta", ["show pod logs", "удали логи пода", "не покажи логи пода",
+                                "logs", "проверь сервис"], ["проверь кластер"])
+        proc = self.conflicts()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("REVIEW", proc.stdout)
+
+    def test_distinct_identifiers_and_low_scores_do_not_prompt_review(self):
+        self.add_skill("alpha", ["покажи логи пода api-1", "проверь статус сервиса billing",
+                                 "show pod"], ["запрос"])
+        self.add_skill("beta", ["покажи логи пода api-2", "проверь статус сервиса worker",
+                                "show container"], ["запрос"])
+        proc = self.conflicts()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("REVIEW", proc.stdout)
+
+    def test_exact_conflict_is_not_repeated_as_review(self):
+        self.add_skill("alpha", ["покажи логи пода", "проверь статус сервиса"], ["запрос"])
+        self.add_skill("beta", [" ПОКАЖИ  логи пода ", "check service status"], ["запрос"])
+        proc = self.conflicts()
+        self.assert_error(proc, "общий триггер")
+        self.assertNotIn("REVIEW", proc.stdout)
+
     def test_conflicts_only_checks_selection_and_front_matter(self):
         self.write('---\ntriggers: ["проверить тег"]\nnot_for: ["изменить тег"]\n---\n')
         proc = self.conflicts()

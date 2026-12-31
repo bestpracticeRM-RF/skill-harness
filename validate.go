@@ -33,16 +33,19 @@ var (
 )
 
 type problems struct {
-	root             string
-	errors, warnings int
-	messages         []string
+	root                      string
+	errors, warnings, reviews int
+	messages                  []string
 }
 
 func (p *problems) add(level, path, format string, args ...any) {
-	if level == "ERROR" {
+	switch level {
+	case "ERROR":
 		p.errors++
-	} else {
+	case "WARN":
 		p.warnings++
+	case "REVIEW":
+		p.reviews++
 	}
 	if rel, err := filepath.Rel(p.root, path); err == nil && filepath.IsLocal(rel) {
 		path = rel
@@ -202,7 +205,7 @@ func normalizePhrase(text string) string {
 }
 
 // Each skill contributes at most once per normalized phrase.
-func (p *problems) selection(path string, data map[string]any) map[string]bool {
+func (p *problems) selection(path string, data map[string]any) skillSelection {
 	phrases := map[string]map[string]bool{}
 	for _, field := range selectionFields {
 		phrases[field] = map[string]bool{}
@@ -221,10 +224,10 @@ func (p *problems) selection(path string, data map[string]any) map[string]bool {
 			break
 		}
 	}
-	return phrases["triggers"]
+	return skillSelection{phrases["triggers"], phrases["not_for"]}
 }
 
-func (p *problems) contract(path string, data map[string]any) map[string]bool {
+func (p *problems) contract(path string, data map[string]any) skillSelection {
 	for _, key := range slices.Sorted(maps.Keys(data)) {
 		if !slices.Contains(required, key) && !slices.Contains(optional, key) {
 			p.err(path, "неизвестное поле контракта: %s", key)
@@ -403,6 +406,7 @@ func (p paths) validate(opts validationOptions) ([]testCase, int) {
 	issues := problems{root: p.root}
 	sorted := slices.Sorted(maps.Keys(names))
 	owners := map[string][]string{}
+	selections := map[string]skillSelection{}
 	for _, name := range sorted {
 		dir := filepath.Join(p.skills, name)
 		path := filepath.Join(dir, "SKILL.md")
@@ -419,14 +423,13 @@ func (p paths) validate(opts validationOptions) ([]testCase, int) {
 			issues.err(path, "%v", err)
 			continue
 		}
-		var triggers map[string]bool
 		if opts.conflictsOnly {
-			triggers = issues.selection(path, data)
+			selections[name] = issues.selection(path, data)
 		} else {
-			triggers = issues.contract(path, data)
+			selections[name] = issues.contract(path, data)
 			issues.body(path, body)
 		}
-		for phrase := range triggers {
+		for phrase := range selections[name].triggers {
 			owners[phrase] = append(owners[phrase], name)
 		}
 	}
@@ -434,6 +437,10 @@ func (p paths) validate(opts validationOptions) ([]testCase, int) {
 		if skills := owners[phrase]; len(skills) > 1 {
 			issues.err(p.skills, "общий триггер «%s» — %s", phrase, strings.Join(skills, ", "))
 		}
+	}
+	for _, hit := range reviewOverlaps(selections) {
+		issues.add("REVIEW", p.skills, "похожие триггеры (%d%%) — %s «%s», %s «%s»",
+			hit.score, hit.left, hit.first, hit.right, hit.second)
 	}
 	var cases []testCase
 	if !opts.conflictsOnly && !opts.skipRegress {
@@ -451,7 +458,11 @@ func (p paths) validate(opts validationOptions) ([]testCase, int) {
 	for _, msg := range issues.messages {
 		fmt.Println(msg)
 	}
-	fmt.Printf("Скиллов: %d, ошибок: %d, предупреждений: %d\n", len(names), issues.errors, issues.warnings)
+	fmt.Printf("Скиллов: %d, ошибок: %d, предупреждений: %d", len(names), issues.errors, issues.warnings)
+	if issues.reviews > 0 {
+		fmt.Printf(", на ревью: %d", issues.reviews)
+	}
+	fmt.Println()
 	if issues.errors > 0 || opts.strict && issues.warnings > 0 {
 		return cases, 1
 	}

@@ -14,6 +14,8 @@ from datetime import date as calendar_date
 from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote
 
+from trigger_similarity import review_overlaps
+
 try:
     import yaml
 except ImportError:
@@ -83,6 +85,9 @@ class Problems:
 
     def error(self, path, message):
         self.items.append(("ERROR", path, message))
+
+    def review(self, path, message):
+        self.items.append(("REVIEW", path, message))
 
     def warn(self, path, message):
         self.items.append(("WARN", path, message))
@@ -163,7 +168,7 @@ def check_contract(data, skill_dir, problems, shown):
     for key in OTHER_REQUIRED:
         if key not in data:
             problems.error(shown, f"нет обязательного поля: {key}")
-    triggers = check_selection(data, problems, shown)
+    selection = check_selection(data, problems, shown)
 
     if "name" in data:
         name = data["name"]
@@ -225,7 +230,7 @@ def check_contract(data, skill_dir, problems, shown):
     if "checks" in data:
         check_string_list(data, "checks", problems, shown)
         if not isinstance(checks, list):
-            return triggers
+            return selection
         for item in checks:
             if not isinstance(item, str) or not item.strip():
                 continue
@@ -240,7 +245,7 @@ def check_contract(data, skill_dir, problems, shown):
                     ast.parse(target.read_text(encoding="utf-8"))
                 except (SyntaxError, UnicodeDecodeError, OSError, RecursionError) as exc:
                     problems.error(rel(target), f"скрипт не разбирается: {exc.__class__.__name__}")
-    return triggers
+    return selection
 
 
 def check_body(body, skill_dir, problems, shown):
@@ -299,7 +304,7 @@ def check_selection(data, problems, shown):
     overlap = phrases["triggers"] & phrases["not_for"]
     if overlap:
         problems.error(shown, f"поля triggers и not_for пересекаются: «{min(overlap)}»")
-    return phrases["triggers"]
+    return phrases
 
 
 def validate_skill(skill_dir, problems, *, conflicts_only=False):
@@ -320,9 +325,9 @@ def validate_skill(skill_dir, problems, *, conflicts_only=False):
         return
     if conflicts_only:
         return check_selection(data, problems, shown)
-    triggers = check_contract(data, skill_dir, problems, shown)
+    selection = check_contract(data, skill_dir, problems, shown)
     check_body(body, skill_dir, problems, shown)
-    return triggers
+    return selection
 
 
 def validate_regress(path, skill_names, problems, cases=None):
@@ -396,7 +401,7 @@ def validate_regress(path, skill_names, problems, cases=None):
 
 
 def main(argv=None, *, cases=None, conflicts_only=False):
-    description = "Найти общие триггеры и проверить поля выбора" if conflicts_only else __doc__
+    description = "Найти общие и похожие триггеры, проверить поля выбора" if conflicts_only else __doc__
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--skills-dir", default=str(ROOT / "skills"))
     if not conflicts_only:
@@ -419,13 +424,20 @@ def main(argv=None, *, cases=None, conflicts_only=False):
     problems = Problems()
     names = {item.name for item in skill_dirs}
     owners = {}
+    selections = {}
     for skill_dir in skill_dirs:
-        triggers = validate_skill(skill_dir, problems, conflicts_only=conflicts_only)
-        for phrase in triggers or ():
+        fields = validate_skill(skill_dir, problems, conflicts_only=conflicts_only)
+        if fields is None:
+            continue
+        selections[skill_dir.name] = fields
+        for phrase in fields["triggers"]:
             owners.setdefault(phrase, []).append(skill_dir.name)
     for phrase, skills in sorted(owners.items()):
         if len(skills) > 1:
             problems.error(rel(skills_dir), f"общий триггер «{phrase}» — {', '.join(skills)}")
+
+    for message in review_overlaps(selections):
+        problems.review(rel(skills_dir), message)
 
     if not conflicts_only and not args.no_regress:
         active = validate_regress(Path(args.regress), names, problems, cases)
@@ -434,9 +446,11 @@ def main(argv=None, *, cases=None, conflicts_only=False):
 
     errors = sum(1 for level, _, _ in problems.items if level == "ERROR")
     warnings = sum(1 for level, _, _ in problems.items if level == "WARN")
+    reviews = sum(1 for level, _, _ in problems.items if level == "REVIEW")
     for level, path, message in problems.items:
         print(f"{level} {path}: {message}")
-    print(f"Скиллов: {len(skill_dirs)}, ошибок: {errors}, предупреждений: {warnings}")
+    summary = f"Скиллов: {len(skill_dirs)}, ошибок: {errors}, предупреждений: {warnings}"
+    print(summary + (f", на ревью: {reviews}" if reviews else ""))
     if errors or (not conflicts_only and args.strict and warnings):
         return 1
     return 0

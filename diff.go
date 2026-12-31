@@ -826,14 +826,14 @@ func classify(base, head *sideSnapshot, baseSHA, headSHA, skillsDir string) *dif
 		switch {
 		case h.version < b.version:
 			findings = append(findings, diffFinding{Level: "ERROR", Code: "VERSION_DECREASED", Field: strPtr("version"), Count: 1})
-		case h.version > b.version+1:
-			findings = append(findings, diffFinding{Level: "ERROR", Code: "VERSION_JUMP", Field: strPtr("version"), Count: 1})
-		case h.version == b.version:
-			if contentChanged {
-				findings = append(findings, diffFinding{Level: "ERROR", Code: "VERSION_NOT_BUMPED", Field: strPtr("version"), Count: 1})
+		case h.version > b.version:
+			if h.version-b.version > 1 {
+				findings = append(findings, diffFinding{Level: "ERROR", Code: "VERSION_JUMP", Field: strPtr("version"), Count: 1})
+			} else if !contentChanged {
+				findings = append(findings, diffFinding{Level: "REVIEW", Code: "VERSION_ONLY", Field: strPtr("version"), Count: 1})
 			}
-		case !contentChanged:
-			findings = append(findings, diffFinding{Level: "REVIEW", Code: "VERSION_ONLY", Field: strPtr("version"), Count: 1})
+		case contentChanged:
+			findings = append(findings, diffFinding{Level: "ERROR", Code: "VERSION_NOT_BUMPED", Field: strPtr("version"), Count: 1})
 		}
 		findings = append(findings, protectedFindings(b.view, h.view)...)
 		findings = append(findings, selectionFindings(b.view, h.view)...)

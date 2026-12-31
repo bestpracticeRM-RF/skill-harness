@@ -629,7 +629,7 @@ def escape_text(value):
     for char in value:
         code = ord(char)
         if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F:
-            parts.append(f"\\x{code:02x}")
+            parts.append(f"\\u{code:04x}")
         else:
             parts.append(char)
     return "".join(parts)

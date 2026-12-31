@@ -13,7 +13,7 @@ func escapeDiffText(value string) string {
 	var builder strings.Builder
 	for _, char := range value {
 		if char < 0x20 || char == 0x7F || (char >= 0x80 && char <= 0x9F) {
-			fmt.Fprintf(&builder, "\\x%02x", char)
+			fmt.Fprintf(&builder, "\\u%04x", char)
 		} else {
 			builder.WriteRune(char)
 		}

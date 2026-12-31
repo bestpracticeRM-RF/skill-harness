@@ -1209,7 +1209,7 @@ class DiffGitTests(unittest.TestCase):
 
     def assert_no_raw_controls(self, output):
         data = output.encode("utf-8")
-        for sequence in (b"\xc2\u0085", b"\xc2\u009b", b"\u001b", b"\u007f", b"\t"):
+        for sequence in (b"\xc2\x85", b"\xc2\x9b", b"\x1b", b"\x7f", b"\t"):
             self.assertNotIn(sequence, data)
 
     def test_f5a_control_characters_in_names_paths_and_skill_dir(self):
@@ -1225,8 +1225,8 @@ class DiffGitTests(unittest.TestCase):
             "assets/c1-\u009b-name.txt",
             "assets/tab-\t-name.txt",
             "assets/nl-\n-name.txt",
-            "assets/esc-\u001b-name.txt",
-            "assets/del-\u007f-name.txt",
+            "assets/esc-\x1b-name.txt",
+            "assets/del-\x7f-name.txt",
             "assets/back-\\-name.txt",
         ]
         try:
@@ -1251,8 +1251,8 @@ class DiffGitTests(unittest.TestCase):
             "assets/back-\\\\-name.txt",
             "assets/c1-\u0085-name.txt",
             "assets/c1-\u009b-name.txt",
-            "assets/del-\u007f-name.txt",
-            "assets/esc-\u001b-name.txt",
+            "assets/del-\x7f-name.txt",
+            "assets/esc-\x1b-name.txt",
             "assets/nl-\n-name.txt",
             "assets/tab-\t-name.txt",
             "assets/файл-1.txt",
@@ -1309,6 +1309,68 @@ class DiffGitTests(unittest.TestCase):
         self.assertIn("\\u0085", proc_text.stdout)
         self.assertIn("\\u009b", proc_text.stdout)
 
+    def test_p3_invalid_byte_and_unicode_control_display_distinct(self):
+        if os.name != "posix":
+            self.skipTest("Файловая система без байтовых имён: сценарий P3 пропущен")
+        repo = self.fresh_repo()
+        fx.write_skill(repo, "demo", version=1)
+        raw_invalid = b"skills/demo/assets/x-\x85"
+        valid_rel = "assets/x-\u0085"
+        try:
+            repo.write_raw(raw_invalid, b"old")
+        except OSError as exc:
+            self.skipTest(f"Файловая система не поддерживает байтовые имена: {exc}")
+        repo.write(f"skills/demo/{valid_rel}", b"old")
+        base = repo.commit("base")
+        repo.write_raw(raw_invalid, b"new")
+        repo.write(f"skills/demo/{valid_rel}", b"new")
+        fx.write_skill(repo, "demo", version=2)
+        head = repo.commit("head")
+
+        proc_json = run_diff(repo.root, ["--base", base, "--head", head, "--json"])
+        self.assertEqual(proc_json.returncode, 0, proc_json.stdout + proc_json.stderr)
+        self.assert_no_raw_controls(proc_json.stdout)
+        payload = json.loads(proc_json.stdout)
+        changed = by_name(payload)["demo"]["changed_files"]
+        invalid_display = "assets/x-" + "\\x85"
+        valid_display = "assets/x-\u0085"
+        self.assertEqual(changed, [invalid_display, valid_display])
+        self.assertNotEqual(changed[0], changed[1])
+
+        proc_text = run_diff(repo.root, ["--base", base, "--head", head])
+        self.assertEqual(proc_text.returncode, 0, proc_text.stdout + proc_text.stderr)
+        self.assert_no_raw_controls(proc_text.stdout)
+        self.assertIn(invalid_display, proc_text.stdout)
+        self.assertIn("assets/x-\\u0085", proc_text.stdout)
+        self.assertNotEqual(invalid_display, "assets/x-\\u0085")
+
+    def test_p3_version_overflow(self):
+        maximum = 9223372036854775807
+        repo = self.fresh_repo()
+        fx.write_skill(repo, "demo", version=maximum)
+        base = repo.commit("base")
+        fx.write_skill(repo, "demo", version=maximum, description="Новое")
+        head = repo.commit("head")
+        proc, payload = self.diff_json(repo, base, head, code=1)
+        demo = by_name(payload)["demo"]
+        self.assertEqual(demo["base_version"], maximum)
+        self.assertEqual(demo["head_version"], maximum)
+        self.assertEqual(demo["changed_fields"], ["description"])
+        self.assertEqual(findings(demo), [
+            ("ERROR", "VERSION_NOT_BUMPED", "version", None, 1),
+        ])
+
+        repo2 = self.fresh_repo()
+        fx.write_skill(repo2, "demo", version=maximum - 1)
+        base2 = repo2.commit("base")
+        fx.write_skill(repo2, "demo", version=maximum, description="Новое")
+        head2 = repo2.commit("head")
+        proc, payload = self.diff_json(repo2, base2, head2, code=0)
+        demo = by_name(payload)["demo"]
+        self.assertEqual(demo["base_version"], maximum - 1)
+        self.assertEqual(demo["head_version"], maximum)
+        self.assertEqual(demo["changed_fields"], ["description", "version"])
+        self.assertEqual(findings(demo), [])
 
 
 if __name__ == "__main__":

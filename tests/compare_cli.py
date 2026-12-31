@@ -334,12 +334,19 @@ class Compatibility(unittest.TestCase):
             "assets/c1-\u009b-name.txt",
             "assets/back-\\-name.txt",
             "assets/файл-1.txt",
+            "assets/same-\u0085",
         ]
         for index, rel in enumerate(names):
             repo2.write(f"skills/demo/{rel}", f"v{index}".encode("utf-8"))
+        raw_invalid = b"skills/demo/assets/same-\x85"
+        try:
+            repo2.write_raw(raw_invalid, b"v")
+        except OSError as exc:
+            self.skipTest(f"Файловая система не поддерживает байтовые имена: {exc}")
         base2 = repo2.commit("base")
         for index, rel in enumerate(names):
             repo2.write(f"skills/demo/{rel}", f"n{index}".encode("utf-8"))
+        repo2.write_raw(raw_invalid, b"n")
         fx.write_skill(repo2, "demo", version=2)
         head2 = repo2.commit("head")
         py_json, go_json = self.diff_both(
@@ -352,6 +359,10 @@ class Compatibility(unittest.TestCase):
             data = output.encode("utf-8")
             self.assertNotIn(b"\xc2\x85", data)
             self.assertNotIn(b"\xc2\x9b", data)
+        changed = json.loads(go_json.stdout)["skills"][0]["changed_files"]
+        self.assertIn("assets/same-\u0085", changed)
+        self.assertIn("assets/same-" + "\\x85", changed)
+        self.assertNotEqual("assets/same-\u0085", "assets/same-" + "\\x85")
 
     def test_diff_yaml_types_compatibility(self):
         if not fx.HAVE_GIT:
@@ -415,6 +426,26 @@ class Compatibility(unittest.TestCase):
                     repo, "--base", base, "--head", head, expected=0
                 )
                 self.assertEqual(py_text.stdout, go_text.stdout)
+
+    def test_diff_version_overflow_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: проверка переполнения версии пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        maximum = 9223372036854775807
+        repo = fx.GitRepo(Path(tmp.name) / "overflow")
+        fx.write_skill(repo, "demo", version=maximum)
+        base = repo.commit("base")
+        fx.write_skill(repo, "demo", version=maximum, description="Новое")
+        head = repo.commit("head")
+        py, go = self.diff_both(
+            repo, "--base", base, "--head", head, "--json", expected=1
+        )
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+        py_text, go_text = self.diff_both(
+            repo, "--base", base, "--head", head, expected=1
+        )
+        self.assertEqual(py_text.stdout, go_text.stdout)
 
 
 if __name__ == "__main__":

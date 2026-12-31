@@ -46,6 +46,8 @@ class Implementation:
         self.env = dict(os.environ)
         self.env["PYTHON"] = sys.executable
         self.env["PYTHONDONTWRITEBYTECODE"] = "1"
+        self.env["PYTHONIOENCODING"] = "utf-8"
+        self.env["PYTHONUTF8"] = "1"
 
     def command(self, command, *args):
         if self.name == "go":
@@ -58,6 +60,8 @@ class Implementation:
             self.command(command, *args),
             cwd=self.project.root,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
             timeout=timeout,
             env=self.env,
@@ -712,14 +716,16 @@ def go_version():
     executable = shutil.which("go")
     if not executable:
         return "неизвестно (go не найден в PATH)"
-    proc = subprocess.run([executable, "version"], text=True, capture_output=True, timeout=30)
+    proc = subprocess.run([executable, "version"], text=True, encoding="utf-8",
+                          errors="replace", capture_output=True, timeout=30)
     return proc.stdout.strip() if proc.returncode == 0 else "неизвестно"
 
 
 def run_benchmark(go_binary, runs=5):
     print(f"Go: {go_version()}")
     print(f"Python: {sys.version.split()[0]}")
-    print(f"Замеров на команду: {runs} (плюс один прогревочный), время в миллисекундах")
+    print(f"Замеров на команду: {runs} (плюс прогревочный запуск на команду; "
+          "conflicts дополнительно прогревается для подсчёта REVIEW), время в миллисекундах")
     print()
     header = ("| Реализация | Скиллов | Триггеров | Регрессий | Журнал | REVIEW | "
               "Команда | Медиана, мс | Максимум, мс |")

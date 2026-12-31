@@ -219,10 +219,6 @@ class ScaleProject:
         return self.root / "runs" / "runs.jsonl"
 
     @property
-    def tests_dir(self):
-        return self.root / "tests"
-
-    @property
     def python_tools(self):
         return self.root / "tools"
 

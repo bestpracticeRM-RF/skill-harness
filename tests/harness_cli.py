@@ -6,6 +6,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = {
     "check": "check.py",
+    "conflicts": "conflicts.py",
     "validate": "validate_skills.py",
     "log": "log_run.py",
     "report": "runs_report.py",

@@ -96,6 +96,53 @@ class Compatibility(unittest.TestCase):
             py, go = self.both("validate", "--strict", status=code)
             self.assertEqual(py, go)
 
+    def test_review_does_not_block_strict_checks(self):
+        other = "render-tag"
+        directory = self.root / "skills" / other
+        shutil.copytree(self.root / "skills" / SKILL, directory)
+        file = directory / "SKILL.md"
+        data = file.read_text(encoding="utf-8").replace(SKILL, other)
+        start, end = data.index("triggers:"), data.index("not_for:")
+        file.write_text(data[:start] + 'triggers: ["check image tag in render"]\n' + data[end:],
+                        encoding="utf-8")
+        table = self.root / "kit" / "REGRESS.md"
+        text = re.sub(r"test_\w+\.\w+\.test_\w+", "test_stub.Stub.test_ok", table.read_text(encoding="utf-8"))
+        extra = [line.replace(SKILL, other).replace("R-0", "R-1")
+                 for line in text.splitlines() if line.startswith("| R-")]
+        table.write_text(text + "\n" + "\n".join(extra) + "\n", encoding="utf-8")
+        tests = self.root / "tests"
+        tests.mkdir()
+        (tests / "test_stub.py").write_text(
+            "import unittest\nclass Stub(unittest.TestCase):\n    def test_ok(self): pass\n",
+            encoding="utf-8",
+        )
+        for args in (("conflicts",), ("validate", "--strict"), ("check",)):
+            py, go = self.both(*args)
+            self.assertEqual(py, go)
+            self.assertIn("REVIEW skills: похожие триггеры (100%)", go)
+            self.assertIn("на ревью: 1", go)
+        self.assertIn("Проверить вручную", go)
+
+    def test_trigger_conflicts_and_missing_fields(self):
+        py, go = self.both("conflicts")
+        self.assertEqual(py, go)
+        directory = self.root / "skills" / "another-skill"
+        shutil.copytree(self.root / "skills" / SKILL, directory)
+        file = directory / "SKILL.md"
+        text = file.read_text(encoding="utf-8").replace(SKILL, directory.name)
+        file.write_text(text.replace("проверь тег", "ПРОВЕРЬ   тег"), encoding="utf-8")
+        for cmd in ("conflicts", "validate", "check"):
+            py, go = self.both(cmd, status=1)
+            self.assertEqual(py, go)
+            self.assertIn(f"общий триггер «проверь тег образа в рендере» — another-skill, {SKILL}", go)
+        start, end = text.index("triggers:"), text.index("checks:")
+        file.write_text(text[:start] + text[end:], encoding="utf-8")
+        for cmd in ("conflicts", "validate"):
+            py, go = self.both(cmd, status=1)
+            self.assertEqual(py, go)
+            for field in ("triggers", "not_for"):
+                self.assertIn(f"нет обязательного поля: {field}", go)
+
     def test_validate_contract(self):
         file = self.root / "skills" / SKILL / "SKILL.md"
         original = file.read_text(encoding="utf-8")

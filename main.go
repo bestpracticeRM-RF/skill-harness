@@ -15,6 +15,7 @@ import (
 const usage = `skill-harness [--root DIR] КОМАНДА [параметры]
 
   validate   проверить контракты, ссылки и регрессионные случаи
+  conflicts  найти общие и похожие триггеры, проверить поля выбора
   check      строгая проверка и запуск unittest из tests/
   log        записать результат одного прогона
   report     показать статистику по версиям
@@ -53,7 +54,7 @@ func run(args []string) int {
 		return 2
 	}
 	if *version {
-		fmt.Println("skill-harness 0.1.0")
+		fmt.Println("skill-harness 0.2.0")
 		return 0
 	}
 	if top.NArg() == 0 {
@@ -82,7 +83,9 @@ func run(args []string) int {
 	case "validate":
 		strict := fs.Bool("strict", false, "считать предупреждения ошибками")
 		skip := fs.Bool("no-regress", false, "пропустить таблицу регрессий")
-		execute = func() int { _, code := p.validate(*strict, *skip); return code }
+		execute = func() int { _, code := p.validate(validationOptions{strict: *strict, skipRegress: *skip}); return code }
+	case "conflicts":
+		execute = func() int { _, code := p.validate(validationOptions{conflictsOnly: true}); return code }
 	case "check":
 		execute = func() int { return p.check() }
 	case "log":

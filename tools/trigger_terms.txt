@@ -1,0 +1,49 @@
+# First word after the category is the canonical form (except skip).
+# A family adds one shared term without equating its members.
+skip a an the of for in on from to with please me my how do i
+skip в во из на по у и для с со к о от за как мне мой пожалуйста
+term not не нельзя без without
+action show get view display fetch list read посмотреть посмотри покажи показать выведи вывести получить получи дай
+action check verify validate inspect проверь проверить проверка провалидируй
+action debug troubleshoot diagnose диагностика диагностируй разберись почему
+action restart перезапуск перезапусти перезапустить рестарт рестартни
+action delete remove удалить удали удаление
+action deploy разверни развернуть задеплой задеплоить
+action apply примени применить
+action update change измени изменить обновить обнови
+action rollback откат откати откатить
+action build собери собрать сборка
+term logs log лог логи логов логам логах журнал журналы журналов
+term pod pods под пода поде поду поды подов подах подом
+term container containers контейнер контейнеры контейнера контейнеров контейнере контейнерах
+family workload pod container
+term kubernetes k8s кубер кубере кубернетес
+term cluster clusters кластер кластера кластере
+term namespace namespaces ns неймспейс неймспейса неймспейсе
+term deployment deployments деплоймент деплоймента деплойменте
+term image images образ образа образов образы
+term tag tags тег тега теги тегов тэг тэга тэги
+term render рендер рендера рендере
+term status state состояние состояния статус статуса
+term service services svc сервис сервиса сервисы сервисов
+term error errors ошибка ошибки ошибок
+term crash crashes crashing crashloopbackoff падает падают упал упала
+term events event события событий
+term certificate certificates cert certs сертификат сертификаты сертификата сертификатов
+term pipeline pipelines пайплайн пайплайна пайплайны
+term config configuration конфиг конфига конфигурация конфигурацию
+term release releases релиз релиза релизе
+term resource resources ресурсы ресурсов
+term secret secrets секрет секрета секреты секретов
+term network сеть сети
+term database databases db бд
+term postgres postgresql постгрес
+term repository repositories repo репозиторий репозитория
+term terraform tf
+term argocd аргосд
+term nginx нгинкс
+term latest
+term stable
+term prod production
+term dev development
+term staging stage

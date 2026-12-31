@@ -272,6 +272,16 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertNotIn("REVIEW", proc.stdout)
 
+    def test_state_words_are_terms_not_identifiers(self):
+        self.add_skill("alpha", ["check latest image tag"], ["запрос"])
+        self.add_skill("beta", ["check stable image tag"], ["запрос"])
+        proc = self.conflicts()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            "похожие триггеры (75%) — alpha «check latest image tag», beta «check stable image tag»",
+            proc.stdout,
+        )
+
     def test_exact_conflict_is_not_repeated_as_review(self):
         self.add_skill("alpha", ["покажи логи пода", "проверь статус сервиса"], ["запрос"])
         self.add_skill("beta", [" ПОКАЖИ  логи пода ", "check service status"], ["запрос"])

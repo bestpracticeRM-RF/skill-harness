@@ -13,7 +13,7 @@ go build -o bin/skill-harness .
 ./bin/skill-harness report --journal runs/runs.sample.jsonl
 ```
 
-В Windows укажи при сборке `-o bin/skill-harness.exe`. Для команд `log`, `report` и `brief` достаточно бинарника и файлов проекта. Корень задаётся флагом `--root`, затем переменной `SKILL_HARNESS_ROOT`, по умолчанию используется текущий каталог. Относительные пути в `--skills-dir`, `--regress` и `--journal` отсчитываются от этого корня.
+В Windows укажи при сборке `-o bin/skill-harness.exe`. Для команд `log`, `report`, `brief` и `conflicts` достаточно бинарника и файлов проекта. Корень задаётся флагом `--root`, затем переменной `SKILL_HARNESS_ROOT`, по умолчанию используется текущий каталог. Относительные пути в `--skills-dir`, `--regress` и `--journal` отсчитываются от этого корня.
 
 ## Проверка скиллов
 

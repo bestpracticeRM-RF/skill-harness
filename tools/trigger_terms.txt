@@ -42,3 +42,8 @@ term repository repositories repo репозиторий репозитория
 term terraform tf
 term argocd аргосд
 term nginx нгинкс
+term latest
+term stable
+term prod production
+term dev development
+term staging stage

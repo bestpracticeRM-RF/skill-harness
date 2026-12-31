@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from harness_cli import ROOT, cli
+from regress_fixtures import write_regress_subset
 
 EXAMPLE = ROOT / "skills" / "example-check-image-tag"
 
@@ -170,21 +171,18 @@ class ValidatorTests(unittest.TestCase):
         self.assert_error(self.validate("--strict", regress=self.write_regress(REGRESS_ROW)), "устаревшая")
 
     def test_missing_regression_kind(self):
-        table = (ROOT / "kit" / "REGRESS.md").read_text(encoding="utf-8")
-        path = self.base / "REGRESS.md"
-        path.write_text(table.replace("| успех |", "| отказ |"), encoding="utf-8")
+        path = write_regress_subset(self.base / "REGRESS.md", [EXAMPLE.name])
+        path.write_text(path.read_text(encoding="utf-8").replace("| успех |", "| отказ |"), encoding="utf-8")
         self.assert_error(self.validate(regress=path), "нет активных случаев — успех")
 
     def test_missing_selection_kind(self):
-        table = (ROOT / "kit" / "REGRESS.md").read_text(encoding="utf-8")
-        path = self.base / "REGRESS.md"
-        path.write_text(table.replace("| выбор |", "| отказ |"), encoding="utf-8")
+        path = write_regress_subset(self.base / "REGRESS.md", [EXAMPLE.name])
+        path.write_text(path.read_text(encoding="utf-8").replace("| выбор |", "| отказ |"), encoding="utf-8")
         self.assert_error(self.validate(regress=path), "нет активных случаев — выбор")
 
     def test_missing_selection_counterexample(self):
-        table = (ROOT / "kit" / "REGRESS.md").read_text(encoding="utf-8")
-        path = self.base / "REGRESS.md"
-        path.write_text(table.replace("| контрпример |", "| выбор |"), encoding="utf-8")
+        path = write_regress_subset(self.base / "REGRESS.md", [EXAMPLE.name])
+        path.write_text(path.read_text(encoding="utf-8").replace("| контрпример |", "| выбор |"), encoding="utf-8")
         self.assert_error(self.validate(regress=path), "нет активных случаев — контрпример")
 
     def conflicts(self):
@@ -316,9 +314,8 @@ class ValidatorTests(unittest.TestCase):
         self.assert_error(self.validate(), "поле triggers")
 
     def test_invalid_test_reference(self):
-        table = (ROOT / "kit" / "REGRESS.md").read_text(encoding="utf-8")
-        path = self.base / "REGRESS.md"
-        path.write_text(table.replace("| вручную |", "| invalid |"), encoding="utf-8")
+        path = write_regress_subset(self.base / "REGRESS.md", [EXAMPLE.name])
+        path.write_text(path.read_text(encoding="utf-8").replace("| вручную |", "| invalid |"), encoding="utf-8")
         self.assert_error(self.validate(regress=path), "ID теста")
 
     def test_regress_unknown_skill(self):

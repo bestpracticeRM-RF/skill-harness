@@ -86,6 +86,12 @@ python tests/compare_cli.py ./bin/skill-harness
 | `report` | `tools/runs_report.py` |
 | `brief` | `tools/revise_brief.py` |
 
+## Масштабные проверки и бенчмарки
+
+`make test-scale` запускает сценарии S01–S12 для Go и Python на детерминированных синтетических коллекциях из 1, 10, 50 и 100 скиллов. Генератор [tests/scale_fixture.py](tests/scale_fixture.py) создаёт данные только во временном каталоге и не изменяет рабочие `skills/`, `kit/REGRESS.md` и `runs/runs.jsonl`; явный запуск выполняет [tests/scale_cli.py](tests/scale_cli.py), который не входит в обычное unittest discovery. Синтетические тесты проверяют структуру контрактов и поведение валидатора, а не качество ответов AI-агента.
+
+`make benchmark` замеряет `validate --strict`, `conflicts`, `brief` и `report --json` для обеих реализаций на коллекциях 1/10/50/100 скиллов: прогревочный запуск на каждую команду (плюс отдельный прогрев `conflicts` для подсчёта `REVIEW`) и пять измеряемых, медиана и максимум. Генерация данных и сборка Go в замеры не входят, жёстких порогов времени нет; benchmark не входит в обязательный CI. Подробности и ограничения — в [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Команды Makefile
 
 Для Linux и WSL основные действия собраны в [Makefile](Makefile). Подробное описание, переменные и вариант для Windows без GNU Make — в [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -100,14 +106,16 @@ python tests/compare_cli.py ./bin/skill-harness
 | `make conflicts` | Проверить общие и похожие триггеры скиллов |
 | `make check` | Полная локальная приёмка Go и Python реализаций |
 | `make compare` | Сравнить Go CLI с Python-эталоном |
+| `make test-scale` | Масштабные функциональные проверки S01–S12 на 1/10/50/100 синтетических скиллах |
+| `make benchmark` | Замеры производительности `validate`, `conflicts`, `brief`, `report --json` |
 | `make vet` | Статический анализ Go |
 | `make report` | Отчёт по журналу; по умолчанию `runs/runs.sample.jsonl`, путь меняется через `JOURNAL=...` |
-| `make ci` | Полный набор проверок CI |
+| `make ci` | Полный набор проверок CI, включая `test-scale` |
 | `make clean` | Удалить артефакты сборки |
 
 ## CI и проверка перед PR
 
-В GitHub Actions два задания. `check` запускает Python-эталон на Python 3.12 и 3.13, `go` проверяет Go-модули, выполняет `go vet ./...`, `go test ./...`, собирает CLI, запускает `./bin/skill-harness check` и сравнение `tests/compare_cli.py`. Оба задания используют цели Makefile; проверка конфликтов входит в `check`.
+В GitHub Actions два задания. `check` запускает Python-эталон на Python 3.12 и 3.13, `go` проверяет Go-модули, выполняет `go vet ./...`, `go test ./...`, собирает CLI, запускает `./bin/skill-harness check`, сравнение `tests/compare_cli.py` и масштабные проверки `make test-scale`. Оба задания используют цели Makefile; проверка конфликтов входит в `check`, а масштабные проверки не дублируются в Python-матрице.
 
 Перед Pull Request выполните `make ci` (в Windows без GNU Make — команды из [CONTRIBUTING.md](CONTRIBUTING.md)) и убедитесь, что `git diff --check` не выводит замечаний.
 

@@ -1,0 +1,704 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from harness_cli import ROOT, SCRIPTS
+import diff_fixture as fx
+import scale_fixture
+
+ENV_NAME = "SKILL_HARNESS_ROOT"
+
+
+def match_prefix():
+    binary = os.environ.get("SKILL_HARNESS_TEST_BIN")
+    if binary:
+        return [binary, "match"]
+    return [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS["match"])]
+
+
+def run_match(root=None, args=(), cwd=None, env=None, stdin=b"", timeout=120):
+    command = match_prefix()
+    if root is not None:
+        command += ["--root", str(root)]
+    command += [str(arg) for arg in args]
+    proc = subprocess.run(
+        command,
+        input=stdin,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        env=env,
+        timeout=timeout,
+    )
+    return (
+        proc.returncode,
+        proc.stdout.decode("utf-8", "replace"),
+        proc.stderr.decode("utf-8", "replace"),
+    )
+
+
+def expected_text(payload):
+    if payload["status"] == "no_match":
+        return "no_match (0/0)\n"
+    lines = [f"{payload['status']} ({len(payload['matches'])}/{payload['total']})"]
+    for index, item in enumerate(payload["matches"], start=1):
+        lines.append(
+            f"{index}. {item['name']} [{item['score']}%] "
+            f"{item['reason']} v{item['version']} effects={item['effects']}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def item(name, score, reason, version=1, effects="none"):
+    return {
+        "name": name, "version": version, "effects": effects,
+        "score": score, "reason": reason,
+    }
+
+
+def result(status, total, matches):
+    return {
+        "schema_version": 1,
+        "status": status,
+        "total": total,
+        "matches": matches,
+    }
+
+
+class MatchTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.skills = self.root / "skills"
+        self.skills.mkdir()
+
+    def write_text_skill(self, name, text):
+        directory = self.skills / name
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "SKILL.md").write_bytes(text.encode("utf-8"))
+
+    def write_skill(self, name, trigger, not_for=("other query",),
+                    description="unrelated text", version=1, effects="none",
+                    approval=None, checks=None):
+        text = fx.make_skill(
+            name, version=version, description=description, effects=effects,
+            triggers=(trigger,), not_for=not_for, approval=approval, checks=checks,
+        )
+        self.write_text_skill(name, text)
+
+    def assert_success(self, args, expected, *, root=None, stdin=b"", cwd=None, env=None):
+        code, stdout, stderr = run_match(
+            self.root if root is None else root, args, cwd=cwd, env=env, stdin=stdin
+        )
+        self.assertEqual(code, 0, stdout + stderr)
+        self.assertEqual(stderr, "")
+        payload = json.loads(stdout)
+        self.assertEqual(payload, expected)
+        text_args = [arg for arg in args if arg != "--json"]
+        code, text_stdout, text_stderr = run_match(
+            self.root if root is None else root, text_args,
+            cwd=cwd, env=env, stdin=stdin,
+        )
+        self.assertEqual(code, 0, text_stdout + text_stderr)
+        self.assertEqual(text_stderr, "")
+        self.assertEqual(text_stdout, expected_text(expected))
+        return payload
+
+    def test_m01_m02_example(self):
+        shutil.copytree(
+            ROOT / "skills" / "example-check-image-tag",
+            self.skills / "example-check-image-tag",
+        )
+        for query, score, reason in (
+            ("ПРОВЕРЬ  тег образа в рендере", 100, "exact_trigger"),
+            ("check image tag render", 99, "similar_trigger"),
+            ("проверь тег образа", 85, "similar_trigger"),
+        ):
+            with self.subTest(query=query):
+                self.assert_success(
+                    ["--json", query],
+                    result("matched", 1, [
+                        item("example-check-image-tag", score, reason, version=3),
+                    ]),
+                )
+        for query in ("какой образ запущен в кластере", "просканируй образы на уязвимости"):
+            with self.subTest(exclusion=query):
+                self.assert_success(["--json", query], result("no_match", 0, []))
+
+    def test_m03_m04_scores(self):
+        self.write_skill("only", "show pod logs")
+        self.assert_success(
+            ["--json", "покажи логи пода"],
+            result("matched", 1, [item("only", 99, "similar_trigger")]),
+        )
+
+        self.write_text_skill(
+            "only", fx.make_skill(
+                "only", description="unrelated text", triggers=("show logs container",),
+                not_for=("other query",),
+            )
+        )
+        self.assert_success(
+            ["--json", "show logs pod"],
+            result("matched", 1, [item("only", 75, "similar_trigger")]),
+        )
+
+        self.write_text_skill(
+            "only", fx.make_skill(
+                "only", description="unrelated text",
+                triggers=("show logs pod prod",), not_for=("other query",),
+            )
+        )
+        self.assert_success(
+            ["--json", "show logs pod"],
+            result("matched", 1, [item("only", 88, "similar_trigger")]),
+        )
+
+    def test_m05_m06_threshold_edges(self):
+        self.write_skill("only", "check image tag render cluster namespace status")
+        self.assert_success(
+            ["--json", "check image tag"],
+            result("matched", 1, [item("only", 60, "similar_trigger")]),
+        )
+        self.write_text_skill(
+            "only", fx.make_skill(
+                "only", description="unrelated text",
+                triggers=("check image tag render cluster namespace status service",),
+                not_for=("other query",),
+            )
+        )
+        self.assert_success(["--json", "check image tag"], result("no_match", 0, []))
+
+        self.write_text_skill(
+            "only", fx.make_skill(
+                "only", description="unrelated text",
+                triggers=("show logs pod",), not_for=("other query",),
+            )
+        )
+        self.assert_success(
+            ["--json", "show logs"],
+            result("matched", 1, [item("only", 66, "similar_trigger")]),
+        )
+        self.write_text_skill(
+            "only", fx.make_skill(
+                "only", description="unrelated text",
+                triggers=("show logs pod prod",), not_for=("other query",),
+            )
+        )
+        self.assert_success(["--json", "show logs"], result("no_match", 0, []))
+
+    def test_m07_m08_m09_exclusions(self):
+        def isolated(entries):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                skills = root / "skills"
+                skills.mkdir()
+                for name, trigger, not_for in entries:
+                    directory = skills / name
+                    directory.mkdir()
+                    (directory / "SKILL.md").write_text(
+                        fx.make_skill(
+                            name, description="unrelated text",
+                            triggers=(trigger,), not_for=(not_for,),
+                        ),
+                        encoding="utf-8",
+                    )
+                code, stdout, stderr = run_match(root, ["--json", "show logs pod"])
+                self.assertEqual(code, 0, stdout + stderr)
+                self.assertEqual(stderr, "")
+                return json.loads(stdout)
+
+        self.assertEqual(
+            isolated([("blocked", "show logs container", "show logs pod prod")]),
+            result("no_match", 0, []),
+        )
+        self.assertEqual(
+            isolated([("allowed", "show logs container", "other query")]),
+            result("matched", 1, [item("allowed", 75, "similar_trigger")]),
+        )
+        self.assertEqual(
+            isolated([
+                ("blocked", "show logs container", "show logs pod prod"),
+                ("allowed", "show logs container", "other query"),
+            ]),
+            result("matched", 1, [item("allowed", 75, "similar_trigger")]),
+        )
+        self.assertEqual(
+            isolated([("only", "show logs pod", "show logs container")]),
+            result("matched", 1, [item("only", 100, "exact_trigger")]),
+        )
+        self.assertEqual(
+            isolated([("only", "show logs container", "show logs pod")]),
+            result("no_match", 0, []),
+        )
+        self.assertEqual(
+            isolated([("only", "get logs pod", "покажи логи пода")]),
+            result("no_match", 0, []),
+        )
+
+    def test_m10_environment(self):
+        self.write_skill(
+            "only", "show logs pod dev", not_for=("other query",),
+            description="show logs pod prod",
+        )
+        self.assert_success(["--json", "show logs pod prod"], result("no_match", 0, []))
+
+        self.write_skill(
+            "only", "show logs pod development", not_for=("other query",),
+            description="show logs pod production",
+        )
+        self.assert_success(["--json", "show logs pod production"], result("no_match", 0, []))
+
+        self.write_skill(
+            "only", "show logs pod staging", not_for=("other query",),
+        )
+        self.assert_success(
+            ["--json", "show logs pod stage"],
+            result("matched", 1, [item("only", 99, "similar_trigger")]),
+        )
+
+    def test_m11_description_and_ties(self):
+        self.write_skill(
+            "only", "check pipeline", not_for=("other query",),
+            description="check image tag",
+        )
+        self.assert_success(
+            ["--json", "check image tag"],
+            result("matched", 1, [item("only", 80, "description")]),
+        )
+        self.write_skill(
+            "only", "check image render", not_for=("other query",),
+            description="check image",
+        )
+        self.assert_success(
+            ["--json", "check image"],
+            result("matched", 1, [item("only", 80, "similar_trigger")]),
+        )
+
+    def test_m12_guards(self):
+        self.write_skill("only", "show pod logs catalog")
+        self.assert_success(
+            ["--json", "show pod logs billing"], result("no_match", 0, [])
+        )
+        self.write_skill("only", "check container")
+        self.assert_success(["--json", "check pod"], result("no_match", 0, []))
+        self.write_skill("only", "delete logs pod")
+        self.assert_success(["--json", "show logs pod"], result("no_match", 0, []))
+        self.write_skill("only", "not show logs pod")
+        self.assert_success(["--json", "show logs pod"], result("no_match", 0, []))
+
+    def test_m13_ambiguous_and_unique_exact(self):
+        self.write_skill("beta", "show logs pod")
+        self.write_skill("alpha", "show logs pod")
+        self.assert_success(
+            ["--json", "--top", "1", "show logs pod"],
+            result("ambiguous", 2, [item("alpha", 100, "exact_trigger")]),
+        )
+
+        self.write_skill("alpha", "show logs pod")
+        self.write_skill("beta", "get logs pod")
+        self.assert_success(
+            ["--json", "show logs pod"],
+            result("matched", 2, [
+                item("alpha", 100, "exact_trigger"),
+                item("beta", 99, "similar_trigger"),
+            ]),
+        )
+
+    def test_m14_ties_and_stability(self):
+        self.write_skill("beta", "show logs pod prod cluster namespace status")
+        self.write_skill("alpha", "show logs pod prod cluster namespace status service")
+        self.assert_success(
+            ["--json", "show logs pod"],
+            result("ambiguous", 2, [
+                item("beta", 66, "similar_trigger"),
+                item("alpha", 61, "similar_trigger"),
+            ]),
+        )
+
+        self.write_skill("beta", "show logs pod prod cluster namespace")
+        self.write_skill("alpha", "show logs pod prod cluster namespace status")
+        self.assert_success(
+            ["--json", "show logs pod"],
+            result("matched", 2, [
+                item("beta", 72, "similar_trigger"),
+                item("alpha", 66, "similar_trigger"),
+            ]),
+        )
+
+        # Порядок фраз и повторы в description не меняют максимум.
+        expected_order = result(
+            "matched", 1, [item("only", 72, "similar_trigger")]
+        )
+        for triggers in (
+            ("show logs pod prod cluster namespace",
+             "show logs pod prod cluster namespace status"),
+            ("show logs pod prod cluster namespace status",
+             "show logs pod prod cluster namespace"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                skills = root / "skills"
+                skills.mkdir()
+                directory = skills / "only"
+                directory.mkdir()
+                (directory / "SKILL.md").write_text(
+                    fx.make_skill(
+                        "only",
+                        description="show logs pod prod cluster namespace",
+                        triggers=triggers, not_for=("other query",),
+                    ),
+                    encoding="utf-8",
+                )
+                code, stdout, stderr = run_match(root, ["--json", "show logs pod"])
+                self.assertEqual(code, 0, stdout + stderr)
+                self.assertEqual(json.loads(stdout), expected_order)
+
+    def test_m15_cli_and_input_edges(self):
+        self.write_skill("only", "show logs pod")
+        self.assert_success(
+            ["show logs pod", "--json", "--top", "1"],
+            result("matched", 1, [item("only", 100, "exact_trigger")]),
+        )
+        self.assert_success(
+            ["--json", "show logs", "--top", "1"],
+            result("matched", 1, [item("only", 66, "similar_trigger")]),
+        )
+        self.assert_success(
+            ["--json", "--", "-show logs pod"],
+            result("matched", 1, [item("only", 99, "similar_trigger")]),
+        )
+        self.assert_success(
+            ["--json", "-"], result("matched", 1, [item("only", 100, "exact_trigger")]),
+            stdin=b"show logs pod\n",
+        )
+
+        code, stdout, stderr = run_match(self.root, ["--help"])
+        self.assertEqual(code, 0)
+        self.assertIn("--top", stdout)
+        self.assertEqual(stderr, "")
+        missing = self.root / "missing-root"
+        code, stdout, stderr = run_match(missing, ["--help"])
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+
+        custom = self.root / "custom"
+        custom.mkdir()
+        self.write_text_skill("only", fx.make_skill(
+            "only", triggers=("show logs pod",), not_for=("other query",),
+        ))
+        # Свой skills-dir и порядок флагов.
+        custom_skills = self.root / "other-skills"
+        shutil.copytree(self.skills, custom_skills)
+        self.assert_success(
+            ["--skills-dir", "other-skills", "--json", "show logs pod"],
+            result("matched", 1, [item("only", 100, "exact_trigger")]),
+        )
+        self.assert_success(
+            ["--json", "show logs pod", "--skills-dir", "other-skills"],
+            result("matched", 1, [item("only", 100, "exact_trigger")]),
+        )
+
+        # Приоритет root: явный флаг, переменная окружения, cwd.
+        env = os.environ.copy()
+        env[ENV_NAME] = str(self.root)
+        self.assert_success(
+            ["--json", "show logs pod"],
+            result("matched", 1, [item("only", 100, "exact_trigger")]),
+            cwd=self.root, env=env,
+        )
+        env_missing = os.environ.copy()
+        env_missing[ENV_NAME] = str(missing)
+        self.assert_success(
+            ["--json", "show logs pod"],
+            result("matched", 1, [item("only", 100, "exact_trigger")]),
+            env=env_missing,
+        )
+        env_cwd = os.environ.copy()
+        env_cwd.pop(ENV_NAME, None)
+        code, stdout, stderr = run_match(
+            None, ["--json", "show logs pod"], cwd=self.root, env=env_cwd
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(json.loads(stdout)["status"], "matched")
+
+        # Однословный точный триггер и стоп-слова.
+        self.write_skill("word", "latest")
+        self.assert_success(
+            ["--json", "latest"],
+            result("matched", 1, [item("word", 100, "exact_trigger")]),
+        )
+        shutil.rmtree(self.skills / "word")
+        self.assert_success(["--json", "и в на"], result("no_match", 0, []))
+
+        # Ошибки аргументов, ввода и ограничения длины.
+        for args in ([], [""], ["show logs pod", "extra"], ["--top", "0", "show logs"],
+                     ["--top", "101", "show logs"], ["--top", "-1", "show logs"],
+                     ["--top", "1.5", "show logs"], ["--top", "abc", "show logs"],
+                     ["--top", "１", "show logs"], ["--top"], ["--unknown", "show logs"]):
+            with self.subTest(args=args):
+                code, stdout, stderr = run_match(self.root, args, stdin=b"show logs pod\n")
+                self.assertEqual(code, 2, stdout + stderr)
+                self.assertEqual(stdout, "")
+                self.assertTrue(stderr.startswith("ERROR:"), stderr)
+                self.assertEqual(len(stderr.splitlines()), 1)
+                self.assertNotIn("Traceback", stderr)
+
+        for text, expected_code in (("a" * 4096, 0), ("a" * 4097, 2),
+                                    ("п" * 4096, 0), ("п" * 4097, 2)):
+            with self.subTest(length=len(text)):
+                code, stdout, stderr = run_match(self.root, ["--json", text])
+                self.assertEqual(code, expected_code, stderr)
+
+        for data in (b"\xff\xfe", b"show\x00logs", b"   \n", b""):
+            with self.subTest(stdin=data):
+                code, stdout, stderr = run_match(self.root, ["--json", "-"], stdin=data)
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertTrue(stderr.startswith("ERROR:"))
+                self.assertEqual(len(stderr.splitlines()), 1)
+
+        code, stdout, stderr = run_match(
+            self.root, ["--json", "show logs pod UNIQUE_REQUEST_MARKER_741"]
+        )
+        self.assertEqual(code, 0)
+        self.assertNotIn("UNIQUE_REQUEST_MARKER_741", stdout + stderr)
+        code, stdout, stderr = run_match(
+            self.root, ["--json", "-"], stdin=b"UNIQUE_REQUEST_MARKER_741\x00"
+        )
+        self.assertEqual(code, 2)
+        self.assertNotIn("UNIQUE_REQUEST_MARKER_741", stdout + stderr)
+
+    def test_m16_collection_errors_and_external_metadata(self):
+        self.write_skill("good", "show logs pod")
+        corruptions = [
+            ("duplicate", fx.make_skill("duplicate", triggers=("show logs pod",)).replace(
+                "version: 1\n", "version: 1\nversion: 1\n", 1)),
+            ("bad-version", fx.make_skill("bad-version", triggers=("show logs pod",)).replace(
+                "version: 1", "version: 0", 1)),
+            ("missing-field", fx.make_skill("missing-field", triggers=("show logs pod",)).replace(
+                'forbidden:\n  - "Обращение к кластеру"\n', "", 1)),
+            ("name-mismatch", fx.make_skill("other-name", triggers=("show logs pod",))),
+        ]
+        for name, text in corruptions:
+            with self.subTest(name=name):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                root = Path(tmp.name)
+                (root / "skills").mkdir()
+                shutil.copytree(self.skills / "good", root / "skills" / "good")
+                bad_dir = root / "skills" / name
+                bad_dir.mkdir(parents=True)
+                (bad_dir / "SKILL.md").write_bytes(text.encode("utf-8"))
+                code, stdout, stderr = run_match(
+                    root, ["--json", "show logs pod"], cwd=root
+                )
+                self.assertEqual(code, 1, stdout + stderr)
+                self.assertEqual(stdout, "")
+                self.assertEqual(len(stderr.splitlines()), 1)
+                self.assertIn("ERROR:", stderr)
+                self.assertNotIn("Traceback", stderr)
+                if name == "name-mismatch":
+                    self.assertIn("name-mismatch", stderr)
+                else:
+                    self.assertIn(name, stderr)
+
+        # Нет SKILL.md и неверный UTF-8.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "skills" / "empty-skill").mkdir(parents=True)
+        code, stdout, stderr = run_match(root, ["--json", "show logs pod"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("empty-skill", stderr)
+
+        (root / "skills" / "empty-skill" / "SKILL.md").write_bytes(b"\xff\xfe")
+        code, stdout, stderr = run_match(root, ["--json", "show logs pod"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("empty-skill", stderr)
+
+        # Симлинки: каталог скилла, SKILL.md и сам skills-dir.
+        if hasattr(os, "symlink"):
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            root = Path(tmp.name)
+            target = root / "target-skill"
+            shutil.copytree(self.skills / "good", target)
+            (root / "skills").mkdir()
+            os.symlink(target, root / "skills" / "linked")
+            code, stdout, stderr = run_match(root, ["--json", "show logs pod"])
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout, "")
+            self.assertIn("linked", stderr)
+
+            (root / "skills" / "linked").unlink()
+            real = root / "skills" / "real"
+            real.mkdir()
+            os.symlink(target / "SKILL.md", real / "SKILL.md")
+            code, stdout, stderr = run_match(root, ["--json", "show logs pod"])
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout, "")
+            self.assertIn("real", stderr)
+
+            tmp2 = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp2.cleanup)
+            root2 = Path(tmp2.name)
+            os.symlink(real, root2 / "skills")
+            code, stdout, stderr = run_match(root2, ["--json", "show logs pod"])
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout, "")
+            self.assertIn("skills", stderr)
+
+        # Пустой, отсутствующий и не-каталожный skills-dir.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        empty_root = Path(tmp.name)
+        (empty_root / "skills").mkdir()
+        for query_args, expected in ((["--json", "show logs pod"], "пуст"),
+                                     (["--json", "show logs pod"], "не найден")):
+            if "не найден" in expected:
+                code, stdout, stderr = run_match(self.root / "absent-root",
+                                                 query_args)
+            else:
+                code, stdout, stderr = run_match(empty_root, query_args)
+            self.assertEqual(code, 2)
+            self.assertEqual(stdout, "")
+            self.assertIn(expected, stderr)
+        (empty_root / "skills").rmdir()
+        (empty_root / "skills").write_text("not a dir", encoding="utf-8")
+        code, stdout, stderr = run_match(empty_root, ["--json", "show logs pod"])
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+
+        # effects: external не запускает tools/checks и журнал не создаётся.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        project = Path(tmp.name)
+        skills = project / "skills"
+        external = skills / "external"
+        external.mkdir(parents=True)
+        marker = project / "MARKER_EXECUTED"
+        text = fx.make_skill(
+            "external", version=1, description="unrelated text",
+            effects="external", approval=("подтвердить",),
+            checks=("scripts/check.py",), triggers=("show logs pod",),
+            not_for=("other query",),
+        )
+        (external / "SKILL.md").write_text(text, encoding="utf-8")
+        (external / "scripts").mkdir()
+        (external / "scripts" / "check.py").write_text(
+            "from pathlib import Path\n"
+            f"Path({str(marker)!r}).write_text('x')\n"
+            "print('SCRIPT_MARKER_16')\n",
+            encoding="utf-8",
+        )
+        before = sorted(path.relative_to(project).as_posix()
+                        for path in project.rglob("*"))
+        code, stdout, stderr = run_match(
+            project, ["--json", "show logs pod"], cwd=project
+        )
+        self.assertEqual(code, 0, stdout + stderr)
+        payload = json.loads(stdout)
+        self.assertEqual(payload["matches"][0]["effects"], "external")
+        self.assertNotIn("SCRIPT_MARKER_16", stdout + stderr)
+        self.assertFalse(marker.exists())
+        self.assertEqual(
+            sorted(path.relative_to(project).as_posix()
+                   for path in project.rglob("*")),
+            before,
+        )
+
+        # Python без PyYAML.
+        tools = str(ROOT / "tools")
+        script = str(ROOT / "tools" / "match_skills.py")
+        code_text = (
+            "import runpy,sys;"
+            f"sys.path.insert(0,{tools!r});"
+            "sys.argv=['match_skills.py','--root'," + repr(str(project)) +
+            ",'--json','show logs pod'];"
+            f"runpy.run_path({script!r},run_name='__main__')"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", code_text],
+            cwd=project, text=True, capture_output=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("PyYAML", proc.stderr)
+        self.assertEqual(len(proc.stderr.splitlines()), 1)
+        self.assertNotIn("Traceback", proc.stderr)
+
+        help_text = code_text.replace(
+            "'--json','show logs pod'", "'--help'"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", help_text],
+            cwd=project, text=True, capture_output=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("--top", proc.stdout)
+        self.assertEqual(proc.stderr, "")
+
+    def test_m17_hundred_synthetic_skills(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scale_fixture.build_project(root, 100, include_tools=False)
+            started = time.monotonic()
+            queries = []
+            for index in (1, 50, 100):
+                definition = scale_fixture._skill_definition(index)
+                name = definition["name"]
+                trigger = definition["triggers"][0]
+                code, stdout, stderr = run_match(
+                    root, ["--json", "--top", "100", trigger]
+                )
+                self.assertEqual(code, 0, stdout + stderr)
+                payload = json.loads(stdout)
+                self.assertEqual(payload["matches"][0]["name"], name)
+                self.assertEqual(payload["matches"][0]["score"], 100)
+                self.assertEqual(payload["matches"][0]["reason"], "exact_trigger")
+                queries.append((trigger, stdout))
+                code, text_stdout, text_stderr = run_match(
+                    root, ["--top", "100", trigger]
+                )
+                self.assertEqual(code, 0, text_stdout + text_stderr)
+                self.assertEqual(text_stdout, expected_text(payload))
+
+                exclusion = definition["not_for"][0]
+                code, excluded_stdout, stderr = run_match(
+                    root, ["--json", "--top", "100", exclusion]
+                )
+                self.assertEqual(code, 0, excluded_stdout + stderr)
+                excluded_payload = json.loads(excluded_stdout)
+                self.assertNotIn(
+                    name, [match["name"] for match in excluded_payload["matches"]]
+                )
+            code, stdout, stderr = run_match(
+                root, ["--json", "--top", "100", "zzzz qqqq xxxx"]
+            )
+            self.assertEqual(code, 0, stdout + stderr)
+            unknown = json.loads(stdout)
+            self.assertEqual(unknown, result("no_match", 0, []))
+
+            for trigger, previous in queries:
+                code, stdout, stderr = run_match(
+                    root, ["--json", "--top", "100", trigger]
+                )
+                self.assertEqual(code, 0, stdout + stderr)
+                self.assertEqual(stdout, previous)
+            elapsed = time.monotonic() - started
+            print(f"match scale 100: 13 runs in {elapsed:.3f}s")
+            self.assertGreater(elapsed, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

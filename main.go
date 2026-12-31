@@ -19,6 +19,7 @@ const usage = `skill-harness [--root DIR] КОМАНДА [параметры]
   conflicts  найти общие и похожие триггеры, проверить поля выбора
   check      строгая проверка и запуск unittest из tests/
   diff       сравнить скиллы между двумя коммитами Git
+  match      найти подходящие скиллы по текстовому запросу
   log        записать результат одного прогона
   report     показать статистику по версиям
   brief      собрать задание на пересмотр текущей версии
@@ -56,7 +57,7 @@ func run(args []string) int {
 		return 2
 	}
 	if *version {
-		fmt.Println("skill-harness 0.4.1")
+		fmt.Println("skill-harness 0.5.0")
 		return 0
 	}
 	if top.NArg() == 0 {
@@ -64,6 +65,14 @@ func run(args []string) int {
 		return 2
 	}
 	cmd := top.Arg(0)
+	if cmd == "match" {
+		root, err := filepath.Abs(p.root)
+		if err != nil {
+			return fail("неверный корень")
+		}
+		p.root = root
+		return p.matchCommand(top.Args()[1:])
+	}
 	fs := flag.NewFlagSet("skill-harness "+cmd, flag.ContinueOnError)
 	fs.StringVar(&p.root, "root", p.root, "корень проекта")
 	fs.StringVar(&p.skills, "skills-dir", "skills", "каталог скиллов")

@@ -657,6 +657,123 @@ class Compatibility(unittest.TestCase):
             f"{batch_count} batches, {elapsed:.2f}s"
         )
 
+    def match_both(self, root, *args, expected=0, stdin=None):
+        commands = (
+            [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS["match"])],
+            [str(self.binary), "match"],
+        )
+        results = []
+        for prefix in commands:
+            proc = subprocess.run(
+                [*prefix, "--root", str(root), *args],
+                input=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=120,
+            )
+            self.assertEqual(proc.returncode, expected,
+                             proc.stdout.decode("utf-8", "replace")
+                             + proc.stderr.decode("utf-8", "replace"))
+            results.append(proc)
+        self.assertEqual(results[0].returncode, results[1].returncode)
+        self.assertEqual(results[0].stdout, results[1].stdout)
+        self.assertEqual(results[0].stderr, results[1].stderr)
+        return results
+
+    def test_match_compatibility(self):
+        py, go = self.match_both(
+            self.root, "--json", "проверь тег образа в рендере", expected=0
+        )
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+        self.match_both(self.root, "проверь тег образа в рендере", expected=0)
+        self.match_both(
+            self.root, "--json", "просканируй образы на уязвимости", expected=0
+        )
+        self.match_both(self.root, "--json", "-", expected=0,
+                        stdin=b"check image tag render\n")
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        skills = root / "skills"
+        skills.mkdir()
+        for name, trigger, not_for in (
+            ("blocked", "show logs container", "show logs pod prod"),
+            ("allowed", "show logs container", "other query"),
+        ):
+            directory = skills / name
+            directory.mkdir()
+            (directory / "SKILL.md").write_text(
+                fx.make_skill(name, description="unrelated text",
+                              triggers=(trigger,), not_for=(not_for,)),
+                encoding="utf-8",
+            )
+        py, go = self.match_both(root, "--json", "show logs pod", expected=0)
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+        self.match_both(root, "show logs pod", expected=0)
+        self.match_both(root, "--json", "--top", "1", "show logs pod", expected=0)
+
+        for args in (("--top", "0", "show logs"),
+                     ("--unknown", "show logs"),
+                     ("show logs", "extra")):
+            py, go = self.match_both(root, *args, expected=2)
+            self.assertEqual(py.stdout, b"")
+            self.assertEqual(py.stderr, go.stderr)
+        py, go = self.match_both(root, "--help", expected=0)
+        self.assertEqual(py.stdout, go.stdout)
+        self.assertEqual(py.stderr, b"")
+
+        missing = root / "missing"
+        py, go = self.match_both(missing, "--json", "show logs pod", expected=2)
+        self.assertEqual(py.stdout, b"")
+        self.assertEqual(py.stderr, go.stderr)
+
+        broken = skills / "broken"
+        broken.mkdir()
+        (broken / "SKILL.md").write_text(
+            fx.make_skill("broken", triggers=("show logs pod",)).replace(
+                "version: 1\n", "version: 1\nversion: 1\n", 1
+            ),
+            encoding="utf-8",
+        )
+        py, go = self.match_both(root, "--json", "show logs pod", expected=1)
+        self.assertEqual(py.stdout, b"")
+        self.assertEqual(py.stderr, go.stderr)
+
+    def test_match_scale_compatibility(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        scale_fixture.build_project(root, 100, include_tools=False)
+        started = time.monotonic()
+        runs = 0
+        for index in (1, 50, 100):
+            definition = scale_fixture._skill_definition(index)
+            name = definition["name"]
+            trigger = definition["triggers"][0]
+            py, go = self.match_both(
+                root, "--json", "--top", "100", trigger, expected=0
+            )
+            runs += 1
+            payload = json.loads(go.stdout)
+            self.assertEqual(json.loads(py.stdout), payload)
+            self.assertEqual(payload["matches"][0]["name"], name)
+            self.assertEqual(payload["matches"][0]["score"], 100)
+            py, go = self.match_both(root, "--top", "100", trigger, expected=0)
+            runs += 1
+            self.assertEqual(py.stdout, go.stdout)
+            exclusion = definition["not_for"][0]
+            py, go = self.match_both(
+                root, "--json", "--top", "100", exclusion, expected=0
+            )
+            runs += 1
+            excluded = json.loads(go.stdout)
+            self.assertNotIn(name, [m["name"] for m in excluded["matches"]])
+        self.match_both(root, "--json", "--top", "100", "zzzz qqqq xxxx", expected=0)
+        runs += 1
+        elapsed = time.monotonic() - started
+        print(f"match scale 100 compatibility: {runs} paired queries in {elapsed:.3f}s")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

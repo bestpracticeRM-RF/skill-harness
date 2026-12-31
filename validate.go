@@ -128,7 +128,7 @@ func readVersion(path string) (int64, error) {
 	}
 	v, ok := versionValue(data["version"])
 	if !ok {
-		return 0, errors.New("нужна целочисленная версия от 1")
+		return 0, errors.New(versionRangeErrorText)
 	}
 	return v, nil
 }
@@ -242,7 +242,7 @@ func (p *problems) contractData(path, dirName string, data map[string]any, check
 	}
 	if value, ok := data["version"]; ok {
 		if _, ok := versionValue(value); !ok {
-			p.err(path, "поле version: нужно целое число не меньше 1")
+			p.err(path, "%s", versionRangeErrorText)
 		}
 	}
 	effects, _ := data["effects"].(string)

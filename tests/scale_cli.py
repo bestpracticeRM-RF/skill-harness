@@ -616,37 +616,42 @@ def scenario_s12(go_binary):
             outputs[label] = proc.stdout
         require(outputs["go"] == outputs["python"], "S12: дубль ID Go и Python различается")
 
-    # Некорректная версия в журнале.
-    with synthetic_project(10, journal=True) as project:
-        def set_zero_version(rows):
-            rows[0]["version"] = 0
-            return rows
-        rewrite_journal(project, set_zero_version)
-        outputs = {}
-        for label, impl in both_impls(project, go_binary).items():
-            proc = run_rc(impl, "report", 1, "--json")
-            payload = json.loads(proc.stdout)
-            require(len(payload["invalid"]) == 1 and payload["invalid"][0]["line"] == 1,
-                    f"S12 {label}: журнал с version 0: {payload['invalid']}")
-            require("version" in payload["invalid"][0]["error"],
-                    f"S12 {label}: сообщение о version: {payload['invalid'][0]}")
-            outputs[label] = payload
-        require(outputs["go"] == outputs["python"], "S12: version 0 журнала Go и Python различается")
+    # Некорректная версия в журнале (нижняя граница и переполнение).
+    version_error = "поле version: нужно целое число от 1 до 9223372036854775807"
+    for bad_version in (0, 9223372036854775808):
+        with synthetic_project(10, journal=True) as project:
+            def set_bad_version(rows, value=bad_version):
+                rows[0]["version"] = value
+                return rows
+            rewrite_journal(project, set_bad_version)
+            outputs = {}
+            for label, impl in both_impls(project, go_binary).items():
+                proc = run_rc(impl, "report", 1, "--json")
+                payload = json.loads(proc.stdout)
+                require(len(payload["invalid"]) == 1 and payload["invalid"][0]["line"] == 1,
+                        f"S12 {label}: журнал с version {bad_version}: {payload['invalid']}")
+                require(payload["invalid"][0]["error"] == version_error,
+                        f"S12 {label}: сообщение о version {bad_version}: {payload['invalid'][0]}")
+                outputs[label] = payload
+            require(outputs["go"] == outputs["python"],
+                    f"S12: version {bad_version} журнала Go и Python различается")
 
-    # Некорректная версия скилла.
-    with synthetic_project(10) as project:
-        path = project.skills_dir / "synthetic-skill-001" / "SKILL.md"
-        text = path.read_text(encoding="utf-8")
-        new = text.replace("version: 1", "version: 0", 1)
-        require(new != text, "S12: не заменена версия скилла")
-        path.write_text(new, encoding="utf-8")
-        outputs = {}
-        for label, impl in both_impls(project, go_binary).items():
-            proc = run_rc(impl, "validate", 1, "--strict")
-            require("поле version: нужно целое число не меньше 1" in proc.stdout,
-                    f"S12 {label}: версия скилла: {proc.stdout}")
-            outputs[label] = proc.stdout
-        require(outputs["go"] == outputs["python"], "S12: версия скилла Go и Python различается")
+    # Некорректная версия скилла (нижняя граница и переполнение).
+    for bad_version in (0, 9223372036854775808):
+        with synthetic_project(10) as project:
+            path = project.skills_dir / "synthetic-skill-001" / "SKILL.md"
+            text = path.read_text(encoding="utf-8")
+            new = text.replace("version: 1", f"version: {bad_version}", 1)
+            require(new != text, "S12: не заменена версия скилла")
+            path.write_text(new, encoding="utf-8")
+            outputs = {}
+            for label, impl in both_impls(project, go_binary).items():
+                proc = run_rc(impl, "validate", 1, "--strict")
+                require(version_error in proc.stdout,
+                        f"S12 {label}: версия скилла {bad_version}: {proc.stdout}")
+                outputs[label] = proc.stdout
+            require(outputs["go"] == outputs["python"],
+                    f"S12: версия скилла {bad_version} Go и Python различается")
 
     # Пустые triggers и not_for.
     for field, commands in (("triggers", ("conflicts", "validate")), ("not_for", ("conflicts", "validate"))):

@@ -27,6 +27,10 @@ var (
 
 type yamlBinary []byte
 
+type yamlBigInt struct {
+	value *big.Int
+}
+
 type yamlTimestamp string
 
 type yamlPair struct {
@@ -226,7 +230,7 @@ func yamlScalar(node *yaml.Node) (any, error) {
 		}
 		return yamlBinary(decoded), nil
 	case "!!int":
-		return parseExplicitYAMLInt(node.Value)
+		return parseYAMLInt(node.Value)
 	case "!!bool":
 		return parseYAMLBool(node.Value)
 	case "!!float":
@@ -268,145 +272,130 @@ func parseYAMLBool(raw string) (bool, error) {
 	}
 }
 
-func pyIntDigits(text string, base int) (*big.Int, error) {
-	digits := strings.TrimSpace(text)
-	if digits == "" {
+// parsePyInt mimics Python int(text, base) for strings whose underscores were
+// already removed by YAML construct_yaml_int: surrounding whitespace, one
+// leading sign, an optional base prefix, ASCII letters for base 16 and Unicode
+// Nd decimal digits.
+func parsePyInt(text string, base int) (*big.Int, error) {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) == 0 {
 		return nil, errYAMLParse
 	}
 	sign := big.NewInt(1)
-	if digits[0] == '+' {
-		digits = digits[1:]
-	} else if digits[0] == '-' {
-		sign = big.NewInt(-1)
-		digits = digits[1:]
-	}
-	if digits == "" || digits[0] == '+' || digits[0] == '-' {
-		return nil, errYAMLParse
-	}
-	value, ok := new(big.Int).SetString(digits, base)
-	if !ok {
-		return nil, errYAMLParse
-	}
-	return value.Mul(value, sign), nil
-}
-
-func int64FromBig(value *big.Int) (int64, error) {
-	if !value.IsInt64() {
-		return 0, errYAMLParse
-	}
-	return value.Int64(), nil
-}
-
-func parseYAMLInt(raw string) (int64, error) {
-	value := strings.ReplaceAll(raw, "_", "")
-	negative := false
-	if strings.HasPrefix(value, "-") {
-		negative = true
-		value = value[1:]
-	} else if strings.HasPrefix(value, "+") {
-		value = value[1:]
-	}
-	if value == "" {
-		return 0, errYAMLParse
-	}
-	if value == "0" {
-		return 0, nil
-	}
-	var result *big.Int
-	var err error
-	switch {
-	case strings.HasPrefix(value, "0b"):
-		result, err = pyIntDigits(value[2:], 2)
-	case strings.HasPrefix(value, "0x"):
-		result, err = pyIntDigits(value[2:], 16)
-	case strings.HasPrefix(value, "0"):
-		result, err = pyIntDigits(value, 8)
-	case strings.Contains(value, ":"):
-		result = big.NewInt(0)
-		for _, part := range strings.Split(value, ":") {
-			number, parseErr := pyIntDigits(part, 10)
-			if parseErr != nil {
-				return 0, errYAMLParse
-			}
-			result.Mul(result, big.NewInt(60))
-			result.Add(result, number)
+	position := 0
+	if runes[0] == '+' || runes[0] == '-' {
+		if runes[0] == '-' {
+			sign = big.NewInt(-1)
 		}
-	default:
-		result, err = pyIntDigits(value, 10)
+		position = 1
 	}
-	if err != nil {
-		return 0, errYAMLParse
+	if position >= len(runes) {
+		return nil, errYAMLParse
 	}
-	if negative {
+	if position+1 < len(runes) && runes[position] == '0' {
+		prefix := runes[position+1]
+		switch base {
+		case 2:
+			if prefix == 'b' || prefix == 'B' {
+				position += 2
+			}
+		case 8:
+			if prefix == 'o' || prefix == 'O' {
+				position += 2
+			}
+		case 16:
+			if prefix == 'x' || prefix == 'X' {
+				position += 2
+			}
+		}
+	}
+	if position >= len(runes) {
+		return nil, errYAMLParse
+	}
+	result := big.NewInt(0)
+	baseBig := big.NewInt(int64(base))
+	digits := 0
+	for ; position < len(runes); position++ {
+		char := runes[position]
+		digit := 0
+		if value, ok := unicodeDecimalDigit(char); ok {
+			digit = value
+		} else if base == 16 && char >= 'a' && char <= 'f' {
+			digit = int(char-'a') + 10
+		} else if base == 16 && char >= 'A' && char <= 'F' {
+			digit = int(char-'A') + 10
+		} else {
+			return nil, errYAMLParse
+		}
+		if digit >= base {
+			return nil, errYAMLParse
+		}
+		result.Mul(result, baseBig)
+		result.Add(result, big.NewInt(int64(digit)))
+		digits++
+	}
+	if digits == 0 {
+		return nil, errYAMLParse
+	}
+	if sign.Sign() < 0 {
 		result.Neg(result)
 	}
-	return int64FromBig(result)
+	return result, nil
 }
 
-// parseExplicitYAMLInt follows PyYAML safe_constructor.construct_yaml_int for
-// an explicitly tagged !!int scalar. Unlike implicit plain scalars it lets
-// int() handle surrounding whitespace in its decimal fallback.
-func parseExplicitYAMLInt(raw string) (int64, error) {
+// parseYAMLInt follows PyYAML SafeConstructor.construct_yaml_int. It is used
+// both for plain scalars already matched by the YAML 1.1 implicit int regex
+// and for explicitly tagged !!int scalars.
+func parseYAMLInt(raw string) (any, error) {
 	value := strings.ReplaceAll(raw, "_", "")
 	if value == "" {
-		return 0, errYAMLParse
+		return nil, errYAMLParse
 	}
 	negative := value[0] == '-'
 	if value[0] == '+' || value[0] == '-' {
 		value = value[1:]
 	}
 	if value == "" {
-		return 0, errYAMLParse
-	}
-	if value == "0" {
-		return 0, nil
+		return nil, errYAMLParse
 	}
 	var result *big.Int
 	var err error
 	switch {
-	case strings.HasPrefix(value, "0b"):
-		result, err = pyIntDigits(value[2:], 2)
-	case strings.HasPrefix(value, "0x"):
-		result, err = pyIntDigits(value[2:], 16)
-	case value[0] == '0':
-		if len(value) >= 2 && (value[1] == 'o' || value[1] == 'O') {
-			rest := strings.TrimRightFunc(value[2:], unicode.IsSpace)
-			if rest == "" {
-				return 0, errYAMLParse
-			}
-			for _, char := range rest {
-				if char < '0' || char > '7' {
-					return 0, errYAMLParse
-				}
-			}
-			parsed, ok := new(big.Int).SetString(rest, 8)
-			if !ok {
-				return 0, errYAMLParse
-			}
-			result = parsed
-		} else {
-			result, err = pyIntDigits(value, 8)
-		}
-	case strings.Contains(value, ":"):
+	case value == "0":
 		result = big.NewInt(0)
-		for _, part := range strings.Split(value, ":") {
-			number, parseErr := pyIntDigits(part, 10)
+	case strings.HasPrefix(value, "0b"):
+		result, err = parsePyInt(value[2:], 2)
+	case strings.HasPrefix(value, "0x"):
+		result, err = parsePyInt(value[2:], 16)
+	case value[0] == '0':
+		result, err = parsePyInt(value, 8)
+	case strings.Contains(value, ":"):
+		parts := strings.Split(value, ":")
+		if len(parts) > 1000 {
+			return nil, errYAMLParse
+		}
+		result = big.NewInt(0)
+		for _, part := range parts {
+			number, parseErr := parsePyInt(part, 10)
 			if parseErr != nil {
-				return 0, errYAMLParse
+				return nil, errYAMLParse
 			}
 			result.Mul(result, big.NewInt(60))
 			result.Add(result, number)
 		}
 	default:
-		result, err = pyIntDigits(value, 10)
+		result, err = parsePyInt(value, 10)
 	}
 	if err != nil {
-		return 0, errYAMLParse
+		return nil, errYAMLParse
 	}
 	if negative {
 		result.Neg(result)
 	}
-	return int64FromBig(result)
+	if result.IsInt64() {
+		return result.Int64(), nil
+	}
+	return yamlBigInt{value: result}, nil
 }
 
 func parseYAMLFloat(raw string) (float64, error) {

@@ -31,7 +31,10 @@ def main(argv=None):
             print("ERROR: проверь таблицу случаев через validate_skills.py --strict", file=sys.stderr)
             return 1
         rows = read_journal(args.journal) if args.journal.exists() else []
-    except (ValueError, OSError) as exc:
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
         print(f"ERROR: не удалось прочитать данные ({type(exc).__name__})", file=sys.stderr)
         return 2
 

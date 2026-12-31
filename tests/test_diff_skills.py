@@ -11,6 +11,11 @@ from harness_cli import ROOT, SCRIPTS, cli
 import diff_fixture as fx
 import scale_fixture
 
+VERSION_RANGE_ERROR = (
+    "поле version: нужно целое число от 1 до 9223372036854775807"
+)
+FULLWIDTH_TRANSLATION = str.maketrans("0123456789", "０１２３４５６７８９")
+
 
 def diff_prefix():
     binary = os.environ.get("SKILL_HARNESS_TEST_BIN")
@@ -234,6 +239,152 @@ class VersionLimitsTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(json.loads(rows[0])["version"], 2)
 
+    def test_unicode_versions_yaml_validate_log_brief(self):
+        max_fullwidth = str(self.MAX).translate(FULLWIDTH_TRANSLATION)
+        max_plus_one = str(self.MAX + 1).translate(FULLWIDTH_TRANSLATION)
+        valid = [
+            ('!!int "２"', 2),
+            ('!!int "٢"', 2),
+            ('!!int "२"', 2),
+            ('!!int " +２ "', 2),
+            ('!!int "१२"', 12),
+            ('!!int "２_３"', 23),
+            ('!!int "２:０１"', 121),
+            ('!!int "０１０"', 10),
+            ('!!int "0１０"', 8),
+            ('!!int "0o２"', 2),
+            (f'!!int "{max_fullwidth}"', self.MAX),
+        ]
+        for expression, expected in valid:
+            with self.subTest(valid=expression):
+                text = fx.make_skill("demo", version=1).replace(
+                    "version: 1", f"version: {expression}", 1
+                )
+                self.write_skill(text)
+                validate = self.validate()
+                self.assertEqual(validate.returncode, 0,
+                                 validate.stdout + validate.stderr)
+                if self.journal.exists():
+                    self.journal.unlink()
+                log = self.log()
+                self.assertEqual(log.returncode, 0, log.stdout + log.stderr)
+                row = json.loads(self.journal.read_text(encoding="utf-8").splitlines()[0])
+                self.assertEqual(row["version"], expected)
+
+        syntax_errors = [
+            '!!int "²"',
+            '!!int "Ⅳ"',
+            '!!int "0o+2"',
+            '!!int "0o 2"',
+            '!!int "+++2"',
+            '!!int ""',
+            '!!int "   "',
+        ]
+        for expression in syntax_errors:
+            with self.subTest(syntax=expression):
+                text = fx.make_skill("demo", version=1).replace(
+                    "version: 1", f"version: {expression}", 1
+                )
+                self.write_skill(text)
+                validate = self.validate()
+                self.assertEqual(validate.returncode, 1,
+                                 validate.stdout + validate.stderr)
+                output = validate.stdout + validate.stderr
+                self.assertIn("front-matter", output)
+                self.assertNotIn("поле version", output)
+                self.assertNotIn("Traceback", output)
+                if self.journal.exists():
+                    self.journal.unlink()
+                log = self.log()
+                self.assertEqual(log.returncode, 2, log.stdout + log.stderr)
+                self.assertFalse(self.journal.exists())
+                brief = self.brief()
+                self.assertEqual(brief.returncode, 2, brief.stdout + brief.stderr)
+
+        range_errors = [
+            '"２"',
+            '!!str "２"',
+            "0o2",
+            "true",
+            "2.0",
+            "0",
+            "-1",
+            "153722867280912930:08",
+            "307445734561825860:18",
+            "9223372036854775808",
+            f'!!int "{max_plus_one}"',
+        ]
+        for expression in range_errors:
+            with self.subTest(range=expression):
+                text = fx.make_skill("demo", version=1).replace(
+                    "version: 1", f"version: {expression}", 1
+                )
+                self.write_skill(text)
+                validate = self.validate()
+                self.assertEqual(validate.returncode, 1,
+                                 validate.stdout + validate.stderr)
+                output = validate.stdout + validate.stderr
+                self.assertIn(VERSION_RANGE_ERROR, output)
+                self.assertNotIn("Traceback", output)
+                if self.journal.exists():
+                    self.journal.unlink()
+                log = self.log()
+                self.assertEqual(log.returncode, 2, log.stdout + log.stderr)
+                self.assertFalse(self.journal.exists())
+                self.assertIn(VERSION_RANGE_ERROR, log.stdout + log.stderr)
+                brief = self.brief()
+                self.assertEqual(brief.returncode, 2, brief.stdout + brief.stderr)
+                self.assertIn(VERSION_RANGE_ERROR, brief.stdout + brief.stderr)
+
+        self.write_skill(fx.make_skill("demo", version=1).replace(
+            'description: "Проверка demo"', "description: 9223372036854775808", 1
+        ))
+        validate = self.validate()
+        self.assertEqual(validate.returncode, 1, validate.stdout + validate.stderr)
+        self.assertIn("поле description", validate.stdout)
+        self.assertNotIn("поле version", validate.stdout)
+
+    def test_unicode_log_version_flag(self):
+        max_fullwidth = str(self.MAX).translate(FULLWIDTH_TRANSLATION)
+        max_plus_one = str(self.MAX + 1).translate(FULLWIDTH_TRANSLATION)
+        self.write_skill(fx.make_skill("demo", version=1))
+        for raw, expected in (
+            ("２", 2),
+            ("+१२", 12),
+            ("１_0", 10),
+            ("010", 10),
+            ("1_0", 10),
+            (max_fullwidth, self.MAX),
+        ):
+            with self.subTest(valid=raw):
+                if self.journal.exists():
+                    self.journal.unlink()
+                log = self.log("--version", raw)
+                self.assertEqual(log.returncode, 0, log.stdout + log.stderr)
+                row = json.loads(self.journal.read_text(encoding="utf-8").splitlines()[0])
+                self.assertEqual(row["version"], expected)
+
+        existing = (
+            b'{"ts":"2026-01-01T00:00:00Z","skill":"demo","version":1,'
+            b'"request":"old","verdict":"ok"}\n'
+        )
+        for raw in ("_10", "10_", "1__0", "0x10", "²", "Ⅳ"):
+            with self.subTest(syntax=raw):
+                self.journal.write_bytes(existing)
+                log = self.log("--version", raw)
+                self.assertEqual(log.returncode, 2, log.stdout + log.stderr)
+                self.assertEqual(self.journal.read_bytes(), existing)
+                self.assertNotIn(VERSION_RANGE_ERROR, log.stdout + log.stderr)
+                self.assertNotIn("Traceback", log.stdout + log.stderr)
+        for raw in ("0", "-1", str(self.MAX + 1), max_plus_one):
+            with self.subTest(range=raw):
+                self.journal.write_bytes(existing)
+                log = self.log("--version", raw)
+                self.assertEqual(log.returncode, 2, log.stdout + log.stderr)
+                self.assertEqual(self.journal.read_bytes(), existing)
+                self.assertIn(VERSION_RANGE_ERROR, log.stdout + log.stderr)
+                self.assertNotIn("Traceback", log.stdout + log.stderr)
+
     def test_explicit_int_sign_prefix_and_log_decimal(self):
         self.write_skill(fx.make_skill("demo", version=1).replace(
             "version: 1", 'version: !!int "+++2"', 1
@@ -375,11 +526,18 @@ class VersionLimitsTests(unittest.TestCase):
             "ts": "2026-01-01T00:01:00Z", "skill": "demo",
             "version": self.MAX + 1, "request": "bad", "verdict": "ok",
         }
+        invalid_unicode = {
+            "ts": "2026-01-01T00:01:30Z", "skill": "demo",
+            "version": "２", "request": "bad unicode", "verdict": "ok",
+        }
         valid_one = {
             "ts": "2026-01-01T00:02:00Z", "skill": "demo",
             "version": 1, "request": "one", "verdict": "ok",
         }
-        lines = [json.dumps(row, ensure_ascii=False) for row in (valid_max, invalid, valid_one)]
+        lines = [
+            json.dumps(row, ensure_ascii=False)
+            for row in (valid_max, invalid, invalid_unicode, valid_one)
+        ]
         raw = ("\n".join(lines) + "\n").encode("utf-8")
         self.journal.write_bytes(raw)
         proc = self.run_tool(
@@ -390,9 +548,9 @@ class VersionLimitsTests(unittest.TestCase):
         self.assertNotIn("Traceback", proc.stderr)
         payload = json.loads(proc.stdout)
         self.assertEqual(payload["records"], 2)
-        self.assertEqual(len(payload["invalid"]), 1)
-        self.assertEqual(payload["invalid"][0]["line"], 2)
-        self.assertIn("поле version", payload["invalid"][0]["error"])
+        self.assertEqual([item["line"] for item in payload["invalid"]], [2, 3])
+        for item in payload["invalid"]:
+            self.assertEqual(item["error"], VERSION_RANGE_ERROR)
         self.assertIn(str(self.MAX), payload["versions"]["demo"])
         self.assertIn("1", payload["versions"]["demo"])
         self.assertEqual(self.journal.read_bytes(), raw)
@@ -1607,6 +1765,15 @@ class DiffGitTests(unittest.TestCase):
             '!!int "+++2"',
             '!!int "0o+2"',
             '!!int "0o 2"',
+            '!!int "²"',
+            '!!int "Ⅳ"',
+            '"２"',
+            '!!str "２"',
+            "２",
+            "0o2",
+            '!!int "9223372036854775808"',
+            '!!int "' + str(9223372036854775807 + 1).translate(
+                FULLWIDTH_TRANSLATION) + '"',
             "true",
             "2.0",
             "0",
@@ -1664,16 +1831,39 @@ class DiffGitTests(unittest.TestCase):
                     self.assertNotIn("VERSION_JUMP", text.stdout)
 
     def test_v1_v2_v3_valid_versions_diff_boundaries(self):
+        max_fullwidth = str(9223372036854775807).translate(FULLWIDTH_TRANSLATION)
+        jump = [("ERROR", "VERSION_JUMP", "version", None, 1)]
         cases = [
             ("explicit-int-spaces", 1, '!!int " 2 "', 2, 0, [], ["description", "version"]),
             ("explicit-int-plus", 1, '!!int "+2"', 2, 0, [], ["description", "version"]),
             ("explicit-int-octal-prefix", 1, '!!int "0o2"', 2, 0, [],
              ["description", "version"]),
+            ("explicit-int-unicode-two", 1, '!!int "２"', 2, 0, [],
+             ["description", "version"]),
+            ("explicit-int-arabic-two", 1, '!!int "٢"', 2, 0, [],
+             ["description", "version"]),
+            ("explicit-int-devanagari-two", 1, '!!int "२"', 2, 0, [],
+             ["description", "version"]),
+            ("explicit-int-unicode-spaces", 1, '!!int " +２ "', 2, 0, [],
+             ["description", "version"]),
+            ("explicit-int-devanagari-12", 1, '!!int "१२"', 12, 1, jump,
+             ["description", "version"]),
+            ("explicit-int-unicode-underscore", 1, '!!int "２_３"', 23, 1, jump,
+             ["description", "version"]),
+            ("explicit-int-unicode-sexagesimal", 1, '!!int "२:०१"', 121, 1, jump,
+             ["description", "version"]),
+            ("explicit-int-unicode-leading-zero", 1, '!!int "０１０"', 10, 1, jump,
+             ["description", "version"]),
+            ("explicit-int-zero-unicode", 1, '!!int "0１０"', 8, 1, jump,
+             ["description", "version"]),
+            ("explicit-int-octal-unicode", 1, '!!int "0o２"', 2, 0, [],
+             ["description", "version"]),
+            ("explicit-int-max-fullwidth", 1, f'!!int "{max_fullwidth}"',
+             9223372036854775807, 1, jump, ["description", "version"]),
             ("sexagesimal-max", 9223372036854775806,
              "153722867280912930:07", 9223372036854775807, 0, [],
              ["description", "version"]),
-            ("sexagesimal-61", 1, "1:01", 61, 1,
-             [("ERROR", "VERSION_JUMP", "version", None, 1)],
+            ("sexagesimal-61", 1, "1:01", 61, 1, jump,
              ["description", "version"]),
             ("decimal-max", 9223372036854775806, "9223372036854775807",
              9223372036854775807, 0, [], ["description", "version"]),
@@ -1695,6 +1885,11 @@ class DiffGitTests(unittest.TestCase):
                 self.assertEqual(demo["head_version"], head_version)
                 self.assertEqual(demo["changed_fields"], fields)
                 self.assertEqual(findings(demo), expected)
+                report = run_diff(repo.root, ["--base", base, "--head", head])
+                self.assertEqual(report.returncode, code)
+                self.assertIn(f"v{base_version} -> v{head_version}", report.stdout)
+                if code:
+                    self.assertIn("VERSION_JUMP", report.stdout)
 
 
 if __name__ == "__main__":

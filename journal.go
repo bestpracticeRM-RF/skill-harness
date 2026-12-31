@@ -114,7 +114,7 @@ func validateRecord(data map[string]any) (record, error) {
 	}
 	version, ok := versionValue(data["version"])
 	if !ok {
-		return r, errors.New("поле version: нужно целое число не меньше 1")
+		return r, errors.New(versionRangeErrorText)
 	}
 	r.Version = version
 	req, err := checkText("request", data["request"], true)

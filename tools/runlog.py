@@ -8,7 +8,7 @@ import os
 import re
 from datetime import datetime
 
-from version_limit import valid_version
+from version_limit import VERSION_ERROR, valid_version
 
 VERDICTS = ("ok", "rejected", "needs-data", "aborted")
 RUN_KINDS = ("real", "regression", "consistency")
@@ -147,7 +147,7 @@ def validate_record(record):
 
     version = record.get("version")
     if not valid_version(version):
-        raise ValueError("поле version: нужно целое число не меньше 1")
+        raise ValueError(VERSION_ERROR)
     out["version"] = version
 
     out["request"] = check_text("request", record.get("request"), required=True)

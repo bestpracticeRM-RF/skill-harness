@@ -96,6 +96,26 @@ class Compatibility(unittest.TestCase):
             py, go = self.both("validate", "--strict", status=code)
             self.assertEqual(py, go)
 
+    def test_trigger_conflicts_and_missing_fields(self):
+        py, go = self.both("conflicts")
+        self.assertEqual(py, go)
+        directory = self.root / "skills" / "another-skill"
+        shutil.copytree(self.root / "skills" / SKILL, directory)
+        file = directory / "SKILL.md"
+        text = file.read_text(encoding="utf-8").replace(SKILL, directory.name)
+        file.write_text(text.replace("проверь тег", "ПРОВЕРЬ   тег"), encoding="utf-8")
+        for cmd in ("conflicts", "validate", "check"):
+            py, go = self.both(cmd, status=1)
+            self.assertEqual(py, go)
+            self.assertIn(f"общий триггер «проверь тег образа в рендере» — another-skill, {SKILL}", go)
+        start, end = text.index("triggers:"), text.index("checks:")
+        file.write_text(text[:start] + text[end:], encoding="utf-8")
+        for cmd in ("conflicts", "validate"):
+            py, go = self.both(cmd, status=1)
+            self.assertEqual(py, go)
+            for field in ("triggers", "not_for"):
+                self.assertIn(f"нет обязательного поля: {field}", go)
+
     def test_validate_contract(self):
         file = self.root / "skills" / SKILL / "SKILL.md"
         original = file.read_text(encoding="utf-8")

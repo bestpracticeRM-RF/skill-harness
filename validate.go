@@ -14,16 +14,19 @@ import (
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/text/cases"
 )
 
 var (
-	nameRE        = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-	headingRE     = regexp.MustCompile(`(?m)^#{1,6} `)
-	linkRE        = regexp.MustCompile(`\[[^\]]*\]\(([^)\s]+)\)`)
-	driveRE       = regexp.MustCompile(`^[a-zA-Z]:`)
-	required      = []string{"name", "description", "version", "effects", "allowed_tools", "inputs", "outputs", "stop_conditions", "forbidden"}
-	optional      = []string{"approval", "checks", "triggers", "not_for"}
-	approvalTools = map[string]bool{
+	nameRE          = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	headingRE       = regexp.MustCompile(`(?m)^#{1,6} `)
+	linkRE          = regexp.MustCompile(`\[[^\]]*\]\(([^)\s]+)\)`)
+	driveRE         = regexp.MustCompile(`^[a-zA-Z]:`)
+	selectionFields = []string{"triggers", "not_for"}
+	otherRequired   = []string{"name", "description", "version", "effects", "allowed_tools", "inputs", "outputs", "stop_conditions", "forbidden"}
+	required        = append(otherRequired, selectionFields...)
+	optional        = []string{"approval", "checks"}
+	approvalTools   = map[string]bool{
 		"read": false, "python": false, "helm-render": false, "git-read": false,
 		"kubectl-read": true, "write": true, "shell": true, "git-write": true, "kubectl-write": true, "network": true,
 	}
@@ -194,13 +197,40 @@ func (p *problems) stringList(path, key string, value any) []string {
 	return list
 }
 
-func (p *problems) contract(path string, data map[string]any) {
+func normalizePhrase(text string) string {
+	return cases.Fold().String(strings.Join(strings.Fields(text), " "))
+}
+
+// Each skill contributes at most once per normalized phrase.
+func (p *problems) selection(path string, data map[string]any) map[string]bool {
+	phrases := map[string]map[string]bool{}
+	for _, field := range selectionFields {
+		phrases[field] = map[string]bool{}
+		value, ok := data[field]
+		if !ok {
+			p.err(path, "нет обязательного поля: %s", field)
+			continue
+		}
+		for _, phrase := range p.stringList(path, field, value) {
+			phrases[field][normalizePhrase(phrase)] = true
+		}
+	}
+	for _, phrase := range slices.Sorted(maps.Keys(phrases["triggers"])) {
+		if phrases["not_for"][phrase] {
+			p.err(path, "поля triggers и not_for пересекаются: «%s»", phrase)
+			break
+		}
+	}
+	return phrases["triggers"]
+}
+
+func (p *problems) contract(path string, data map[string]any) map[string]bool {
 	for _, key := range slices.Sorted(maps.Keys(data)) {
 		if !slices.Contains(required, key) && !slices.Contains(optional, key) {
 			p.err(path, "неизвестное поле контракта: %s", key)
 		}
 	}
-	for _, key := range required {
+	for _, key := range otherRequired {
 		if _, ok := data[key]; !ok {
 			p.err(path, "нет обязательного поля: %s", key)
 		}
@@ -235,20 +265,9 @@ func (p *problems) contract(path string, data map[string]any) {
 		p.err(path, "поле effects: допустимы none, local, external")
 	}
 	lists := map[string][]string{}
-	for _, field := range []string{"inputs", "outputs", "stop_conditions", "forbidden", "allowed_tools", "approval", "checks", "triggers", "not_for"} {
+	for _, field := range []string{"inputs", "outputs", "stop_conditions", "forbidden", "allowed_tools", "approval", "checks"} {
 		if value, ok := data[field]; ok {
 			lists[field] = p.stringList(path, field, value)
-		}
-	}
-	normalize := func(text string) string { return strings.ToLower(strings.Join(strings.Fields(text), " ")) }
-	excluded := map[string]bool{}
-	for _, phrase := range lists["not_for"] {
-		excluded[normalize(phrase)] = true
-	}
-	for _, phrase := range lists["triggers"] {
-		if excluded[normalize(phrase)] {
-			p.err(path, "поля triggers и not_for пересекаются: «%s»", phrase)
-			break
 		}
 	}
 	approval := effects == "external"
@@ -273,6 +292,7 @@ func (p *problems) contract(path string, data map[string]any) {
 			p.checkSyntax(target)
 		}
 	}
+	return p.selection(path, data)
 }
 
 // Check both the portable spelling and the real destination, including symlinks.
@@ -368,7 +388,11 @@ func (p *problems) body(path, body string) {
 	}
 }
 
-func (p paths) validate(strict, skip bool) ([]testCase, int) {
+type validationOptions struct {
+	strict, skipRegress, conflictsOnly bool
+}
+
+func (p paths) validate(opts validationOptions) ([]testCase, int) {
 	names, err := p.skillNames(false)
 	if err != nil {
 		return nil, fail(err)
@@ -378,6 +402,7 @@ func (p paths) validate(strict, skip bool) ([]testCase, int) {
 	}
 	issues := problems{root: p.root}
 	sorted := slices.Sorted(maps.Keys(names))
+	owners := map[string][]string{}
 	for _, name := range sorted {
 		dir := filepath.Join(p.skills, name)
 		path := filepath.Join(dir, "SKILL.md")
@@ -394,11 +419,24 @@ func (p paths) validate(strict, skip bool) ([]testCase, int) {
 			issues.err(path, "%v", err)
 			continue
 		}
-		issues.contract(path, data)
-		issues.body(path, body)
+		var triggers map[string]bool
+		if opts.conflictsOnly {
+			triggers = issues.selection(path, data)
+		} else {
+			triggers = issues.contract(path, data)
+			issues.body(path, body)
+		}
+		for phrase := range triggers {
+			owners[phrase] = append(owners[phrase], name)
+		}
+	}
+	for _, phrase := range slices.Sorted(maps.Keys(owners)) {
+		if skills := owners[phrase]; len(skills) > 1 {
+			issues.err(p.skills, "общий триггер «%s» — %s", phrase, strings.Join(skills, ", "))
+		}
 	}
 	var cases []testCase
-	if !skip {
+	if !opts.conflictsOnly && !opts.skipRegress {
 		cases = issues.regressions(p.regress, names)
 		active := map[string]bool{}
 		for _, c := range cases {
@@ -414,7 +452,7 @@ func (p paths) validate(strict, skip bool) ([]testCase, int) {
 		fmt.Println(msg)
 	}
 	fmt.Printf("Скиллов: %d, ошибок: %d, предупреждений: %d\n", len(names), issues.errors, issues.warnings)
-	if issues.errors > 0 || strict && issues.warnings > 0 {
+	if issues.errors > 0 || opts.strict && issues.warnings > 0 {
 		return cases, 1
 	}
 	return cases, 0

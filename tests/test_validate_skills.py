@@ -187,6 +187,61 @@ class ValidatorTests(unittest.TestCase):
         path.write_text(table.replace("| контрпример |", "| выбор |"), encoding="utf-8")
         self.assert_error(self.validate(regress=path), "нет активных случаев — контрпример")
 
+    def conflicts(self):
+        return subprocess.run([*cli("conflicts"), "--skills-dir", str(self.skills)],
+                              text=True, capture_output=True, timeout=60)
+
+    def add_skill(self, name, triggers, not_for):
+        directory = self.skills / name
+        shutil.copytree(EXAMPLE, directory)
+        text = self.original.replace(f"name: {EXAMPLE.name}", f"name: {name}")
+        start, end = text.index("triggers:"), text.index("checks:")
+        text = text[:start] + f"triggers: {triggers!r}\nnot_for: {not_for!r}\n" + text[end:]
+        (directory / "SKILL.md").write_text(text, encoding="utf-8")
+
+    def test_selection_fields_required_individually(self):
+        for field in ("triggers", "not_for"):
+            with self.subTest(field=field):
+                self.write(re.sub(rf"^{field}:\n(?:  - .*\n)+", "", self.original, flags=re.MULTILINE))
+                for proc in (self.validate(), self.conflicts()):
+                    self.assert_error(proc, f"нет обязательного поля: {field}")
+
+    def test_conflicts_rejects_invalid_selection_lists(self):
+        for field in ("triggers", "not_for"):
+            for value in ("[]", "null", "abc", "[false]", "['   ']"):
+                with self.subTest(field=field, value=value):
+                    self.write(re.sub(rf"^{field}:\n(?:  - .*\n)+", f"{field}: {value}\n",
+                                      self.original, flags=re.MULTILINE))
+                    self.assert_error(self.conflicts(), f"поле {field}")
+
+    def test_conflicts_groups_each_phrase_once(self):
+        self.add_skill("zeta", ["  ПРОВЕРЬ    тег образа в рендере ", "Straße"], ["другой запрос"])
+        self.add_skill("alpha", ["проверь тег образа в рендере", "STRASSE", "strasse"], ["другой запрос"])
+        for proc in (self.conflicts(), self.validate(), self.validate("--strict")):
+            self.assert_error(proc, "общий триггер")
+            groups = [line.split("общий триггер ")[1] for line in proc.stdout.splitlines()
+                      if "общий триггер " in line]
+            self.assertEqual(groups, [
+                "«strasse» — alpha, zeta",
+                f"«проверь тег образа в рендере» — alpha, {EXAMPLE.name}, zeta",
+            ])
+
+    def test_cross_skill_exclusions_and_substrings_are_not_conflicts(self):
+        self.add_skill("cluster", ["какой образ запущен в кластере", "проверь тег"],
+                       ["проверь тег образа в рендере", "просканируй образы на уязвимости"])
+        for proc in (self.conflicts(), self.validate("--strict")):
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_conflicts_only_checks_selection_and_front_matter(self):
+        self.write('---\ntriggers: ["проверить тег"]\nnot_for: ["изменить тег"]\n---\n')
+        proc = self.conflicts()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assert_error(self.validate(), "нет обязательного поля: name")
+        self.write('---\ntriggers: ["проверить тег"]\nnot_for: ["ПРОВЕРИТЬ  тег"]\n---\n')
+        self.assert_error(self.conflicts(), "пересекаются")
+        self.write("---\ntriggers: [\n---\n")
+        self.assert_error(self.conflicts(), "YAML")
+
     def test_triggers_and_not_for(self):
         self.write(self.original.replace(
             'triggers:\n  - "проверь тег образа в рендере"\n  - "в рендере остался latest"\n',

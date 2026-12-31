@@ -84,6 +84,13 @@ func TestLocalTarget(t *testing.T) {
 	}
 }
 
+func TestConflictsWithoutPython(t *testing.T) {
+	t.Setenv("PYTHON", filepath.Join(t.TempDir(), "missing"))
+	if code := run([]string{"conflicts"}); code != 0 {
+		t.Fatalf("conflicts: %d", code)
+	}
+}
+
 func TestCommandsWithoutPython(t *testing.T) {
 	t.Setenv("PYTHON", filepath.Join(t.TempDir(), "missing"))
 	journal := filepath.Join(t.TempDir(), "journal.jsonl")

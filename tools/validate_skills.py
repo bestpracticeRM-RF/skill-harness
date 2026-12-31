@@ -43,7 +43,8 @@ TOOLS = {
     "network": True,
 }
 LIST_FIELDS = ("inputs", "outputs", "stop_conditions", "forbidden", "allowed_tools")
-REQUIRED = (
+SELECTION_FIELDS = ("triggers", "not_for")
+OTHER_REQUIRED = (
     "name",
     "description",
     "version",
@@ -54,7 +55,8 @@ REQUIRED = (
     "stop_conditions",
     "forbidden",
 )
-OPTIONAL = ("approval", "checks", "triggers", "not_for")
+REQUIRED = OTHER_REQUIRED + SELECTION_FIELDS
+OPTIONAL = ("approval", "checks")
 EFFECTS = ("none", "local", "external")
 MAX_NAME = 64
 MAX_DESCRIPTION = 1024
@@ -157,9 +159,11 @@ def check_contract(data, skill_dir, problems, shown):
     for key in data:
         if key not in REQUIRED + OPTIONAL:
             problems.error(shown, f"неизвестное поле контракта: {key}")
-    for key in REQUIRED:
+
+    for key in OTHER_REQUIRED:
         if key not in data:
             problems.error(shown, f"нет обязательного поля: {key}")
+    triggers = check_selection(data, problems, shown)
 
     if "name" in data:
         name = data["name"]
@@ -197,21 +201,6 @@ def check_contract(data, skill_dir, problems, shown):
         if field in data:
             check_string_list(data, field, problems, shown)
 
-    for field in ("triggers", "not_for"):
-        if field in data:
-            check_string_list(data, field, problems, shown)
-    triggers, not_for = data.get("triggers"), data.get("not_for")
-    if isinstance(triggers, list) and isinstance(not_for, list):
-        normalized = {
-            " ".join(item.split()).casefold()
-            for item in not_for
-            if isinstance(item, str)
-        }
-        for item in triggers:
-            if isinstance(item, str) and " ".join(item.split()).casefold() in normalized:
-                problems.error(shown, f"поля triggers и not_for пересекаются: «{item}»")
-                break
-
     needs_approval = effects == "external"
     tools = data.get("allowed_tools")
     if isinstance(tools, list):
@@ -236,7 +225,7 @@ def check_contract(data, skill_dir, problems, shown):
     if "checks" in data:
         check_string_list(data, "checks", problems, shown)
         if not isinstance(checks, list):
-            return
+            return triggers
         for item in checks:
             if not isinstance(item, str) or not item.strip():
                 continue
@@ -251,6 +240,7 @@ def check_contract(data, skill_dir, problems, shown):
                     ast.parse(target.read_text(encoding="utf-8"))
                 except (SyntaxError, UnicodeDecodeError, OSError, RecursionError) as exc:
                     problems.error(rel(target), f"скрипт не разбирается: {exc.__class__.__name__}")
+    return triggers
 
 
 def check_body(body, skill_dir, problems, shown):
@@ -293,7 +283,26 @@ def check_body(body, skill_dir, problems, shown):
                 problems.warn(rel(item), "ресурс не подключён ссылкой из SKILL.md")
 
 
-def validate_skill(skill_dir, problems):
+def check_selection(data, problems, shown):
+    phrases = {}
+    for field in SELECTION_FIELDS:
+        phrases[field] = set()
+        if field not in data:
+            problems.error(shown, f"нет обязательного поля: {field}")
+            continue
+        check_string_list(data, field, problems, shown)
+        if isinstance(data[field], list):
+            phrases[field] = {
+                " ".join(item.split()).casefold()
+                for item in data[field] if isinstance(item, str) and item.strip()
+            }
+    overlap = phrases["triggers"] & phrases["not_for"]
+    if overlap:
+        problems.error(shown, f"поля triggers и not_for пересекаются: «{min(overlap)}»")
+    return phrases["triggers"]
+
+
+def validate_skill(skill_dir, problems, *, conflicts_only=False):
     path = skill_dir / "SKILL.md"
     if skill_dir.is_symlink() or path.is_symlink():
         problems.error(skill_dir.as_posix(), "каталог скилла и SKILL.md не могут быть симлинками")
@@ -309,8 +318,11 @@ def validate_skill(skill_dir, problems):
     if error:
         problems.error(shown, error)
         return
-    check_contract(data, skill_dir, problems, shown)
+    if conflicts_only:
+        return check_selection(data, problems, shown)
+    triggers = check_contract(data, skill_dir, problems, shown)
     check_body(body, skill_dir, problems, shown)
+    return triggers
 
 
 def validate_regress(path, skill_names, problems, cases=None):
@@ -383,12 +395,14 @@ def validate_regress(path, skill_names, problems, cases=None):
     return active
 
 
-def main(argv=None, *, cases=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, cases=None, conflicts_only=False):
+    description = "Найти общие триггеры и проверить поля выбора" if conflicts_only else __doc__
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--skills-dir", default=str(ROOT / "skills"))
-    parser.add_argument("--regress", default=str(ROOT / "kit" / "REGRESS.md"))
-    parser.add_argument("--no-regress", action="store_true", help="не проверять регрессионный набор")
-    parser.add_argument("--strict", action="store_true", help="считать предупреждения ошибками")
+    if not conflicts_only:
+        parser.add_argument("--regress", default=str(ROOT / "kit" / "REGRESS.md"))
+        parser.add_argument("--no-regress", action="store_true", help="не проверять регрессионный набор")
+        parser.add_argument("--strict", action="store_true", help="считать предупреждения ошибками")
     args = parser.parse_args(argv)
 
     skills_dir = Path(args.skills_dir)
@@ -404,10 +418,16 @@ def main(argv=None, *, cases=None):
 
     problems = Problems()
     names = {item.name for item in skill_dirs}
+    owners = {}
     for skill_dir in skill_dirs:
-        validate_skill(skill_dir, problems)
+        triggers = validate_skill(skill_dir, problems, conflicts_only=conflicts_only)
+        for phrase in triggers or ():
+            owners.setdefault(phrase, []).append(skill_dir.name)
+    for phrase, skills in sorted(owners.items()):
+        if len(skills) > 1:
+            problems.error(rel(skills_dir), f"общий триггер «{phrase}» — {', '.join(skills)}")
 
-    if not args.no_regress:
+    if not conflicts_only and not args.no_regress:
         active = validate_regress(Path(args.regress), names, problems, cases)
         for name in sorted(names - active):
             problems.warn(f"skills/{name}/SKILL.md", "нет ни одного активного регрессионного случая")
@@ -417,7 +437,7 @@ def main(argv=None, *, cases=None):
     for level, path, message in problems.items:
         print(f"{level} {path}: {message}")
     print(f"Скиллов: {len(skill_dirs)}, ошибок: {errors}, предупреждений: {warnings}")
-    if errors or (args.strict and warnings):
+    if errors or (not conflicts_only and args.strict and warnings):
         return 1
     return 0
 

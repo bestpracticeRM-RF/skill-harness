@@ -41,7 +41,7 @@ ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))`
 }
 
 func (p paths) check() int {
-	cases, code := p.validate(true, false)
+	cases, code := p.validate(validationOptions{strict: true})
 	if code != 0 {
 		return code
 	}

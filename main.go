@@ -56,7 +56,7 @@ func run(args []string) int {
 		return 2
 	}
 	if *version {
-		fmt.Println("skill-harness 0.4.0")
+		fmt.Println("skill-harness 0.4.1")
 		return 0
 	}
 	if top.NArg() == 0 {

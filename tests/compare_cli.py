@@ -8,10 +8,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import diff_fixture as fx
 import scale_fixture
+from version_corpus import build_cases, expected_outcome
 from harness_cli import ROOT, SCRIPTS
 from regress_fixtures import write_regress_subset
 
@@ -566,6 +568,94 @@ class Compatibility(unittest.TestCase):
         ]
         self.assertEqual([proc.returncode for proc in results], [1, 1])
         self.assertEqual(json.loads(results[0].stdout), json.loads(results[1].stdout))
+
+    def test_version_yaml_corpus_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: сравнительный корпус YAML пропущен")
+        cases = build_cases()
+        self.assertGreaterEqual(len(cases), 2000)
+        self.assertEqual(len({case["literal"] for case in cases}), len(cases))
+        started = time.monotonic()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        batch_size = 500
+        batch_count = 0
+        for batch_start in range(0, len(cases), batch_size):
+            batch_count += 1
+            batch = cases[batch_start:batch_start + batch_size]
+            repo = fx.GitRepo(Path(tmp.name) / f"corpus-{batch_count}")
+            entries = []
+            for offset, case in enumerate(batch):
+                name = f"version-case-{batch_start + offset:04d}"
+                entries.append((name, case))
+                fx.write_skill(repo, name, fx.make_skill(
+                    name, version=1, description="База"
+                ))
+            base = repo.commit("base")
+            for name, case in entries:
+                head_text = fx.make_skill(name, version=1, description="Новое")
+                head_text = head_text.replace(
+                    "version: 1", f"version: {case['literal']}", 1
+                )
+                fx.write_skill(repo, name, head_text)
+            head = repo.commit("head")
+            expected_errors = any(
+                expected_outcome(case["expected_version"])["findings"]
+                for _name, case in entries
+            )
+            expected_code = 1 if expected_errors else 0
+            py, go = self.diff_both(
+                repo, "--base", base, "--head", head, "--json",
+                expected=expected_code,
+            )
+            py_payload = json.loads(py.stdout)
+            go_payload = json.loads(go.stdout)
+            literal_by_name = {name: case["literal"] for name, case in entries}
+            expected_by_name = {
+                name: expected_outcome(case["expected_version"])
+                for name, case in entries
+            }
+            if py_payload != go_payload:
+                py_skills = {s["name"]: s for s in py_payload["skills"]}
+                go_skills = {s["name"]: s for s in go_payload["skills"]}
+                for name, _case in entries:
+                    if py_skills.get(name) != go_skills.get(name):
+                        self.fail(
+                            "version corpus mismatch: "
+                            f"literal={literal_by_name[name]!r} "
+                            f"expected={expected_by_name[name]} "
+                            f"python={py_skills.get(name)} go={go_skills.get(name)}"
+                        )
+                self.fail(
+                    f"version corpus mismatch outside skills: "
+                    f"python={py_payload} go={go_payload}"
+                )
+            payloads = (("python", py_payload), ("go", go_payload))
+            for label, payload in payloads:
+                skills = {s["name"]: s for s in payload["skills"]}
+                for name, _case in entries:
+                    expected = expected_by_name[name]
+                    actual = skills.get(name)
+                    actual_findings = [
+                        (f["level"], f["code"], f["field"], f["side"], f["count"])
+                        for f in (actual or {}).get("findings", [])
+                    ]
+                    if actual is None or (
+                        actual["status"], actual["head_version"], actual_findings
+                    ) != (
+                        expected["status"], expected["head_version"], expected["findings"]
+                    ):
+                        self.fail(
+                            "version corpus mismatch: "
+                            f"literal={literal_by_name[name]!r} "
+                            f"expected={expected} actual({label})={actual} "
+                            f"findings={actual_findings}"
+                        )
+        elapsed = time.monotonic() - started
+        print(
+            f"version corpus: {len(cases)} unique YAML records, "
+            f"{batch_count} batches, {elapsed:.2f}s"
+        )
 
 
 if __name__ == "__main__":

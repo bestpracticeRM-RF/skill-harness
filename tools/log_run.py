@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from runlog import FAILURE_CLASSES, RUN_KINDS, SKILL_RE, VERDICTS, append_record
-from version_limit import valid_version
+from version_limit import VERSION_ERROR, valid_version
 import validate_skills
 from validate_skills import parse_front_matter
 
@@ -26,7 +26,7 @@ def read_version(skill_file):
         raise ValueError("поле name не совпадает с каталогом")
     version = data.get("version")
     if not valid_version(version):
-        raise ValueError("нужна целочисленная версия от 1")
+        raise ValueError(VERSION_ERROR)
     return version
 
 

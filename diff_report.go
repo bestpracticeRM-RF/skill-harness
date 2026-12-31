@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,8 +12,20 @@ import (
 func escapeDiffText(value string) string {
 	var builder strings.Builder
 	for _, char := range value {
-		if char < 0x20 || char == 0x7F {
+		if char < 0x20 || char == 0x7F || (char >= 0x80 && char <= 0x9F) {
 			fmt.Fprintf(&builder, "\\x%02x", char)
+		} else {
+			builder.WriteRune(char)
+		}
+	}
+	return builder.String()
+}
+
+func escapeJSONControls(text string) string {
+	var builder strings.Builder
+	for _, char := range text {
+		if char == 0x7F || (char >= 0x80 && char <= 0x9F) {
+			fmt.Fprintf(&builder, "\\u%04x", char)
 		} else {
 			builder.WriteRune(char)
 		}
@@ -48,7 +61,7 @@ func yesNo(value bool) string {
 func renderDiffText(report *diffReport, skillsDir string) string {
 	summary := report.Summary
 	lines := []string{
-		fmt.Sprintf("Сравнение %s: %s..%s", escapeDiffText(skillsDir), report.Base, report.Head),
+		fmt.Sprintf("Сравнение %s: %s..%s", escapeDiffText(displayDiffText(skillsDir)), report.Base, report.Head),
 		fmt.Sprintf("Скиллов: добавлено %d, удалено %d, изменено %d, некорректно %d; ошибок: %d, на ревью: %d",
 			summary.Added, summary.Removed, summary.Modified, summary.Invalid, summary.Errors, summary.Reviews),
 	}
@@ -80,8 +93,13 @@ func renderDiffText(report *diffReport, skillsDir string) string {
 }
 
 func encodeDiffJSON(report *diffReport) error {
-	encoder := json.NewEncoder(os.Stdout)
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
-	return encoder.Encode(report)
+	if err := encoder.Encode(report); err != nil {
+		return err
+	}
+	_, err := os.Stdout.WriteString(escapeJSONControls(buffer.String()))
+	return err
 }

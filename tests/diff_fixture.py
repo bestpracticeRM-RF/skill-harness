@@ -60,6 +60,21 @@ class GitRepo:
         else:
             path.unlink()
 
+    def raw_path(self, raw_rel):
+        return os.path.join(os.fsencode(self.root), raw_rel)
+
+    def write_raw(self, raw_rel, content):
+        path = self.raw_path(raw_rel)
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(content)
+        return path
+
+    def remove_raw(self, raw_rel):
+        os.unlink(self.raw_path(raw_rel))
+
     def symlink(self, rel, target):
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -1018,6 +1018,107 @@ class DiffGitTests(unittest.TestCase):
         self.assertEqual(len(set(changed)), 3)
         self.assertNotIn("\ufffd", proc.stdout.replace(fffd_expected, ""))
 
+    def assert_no_raw_controls(self, output):
+        data = output.encode("utf-8")
+        for sequence in (b"\xc2\x85", b"\xc2\x9b", b"\x1b", b"\x7f", b"\t"):
+            self.assertNotIn(sequence, data)
+
+    def test_f5a_control_characters_in_names_paths_and_skill_dir(self):
+        if os.name != "posix":
+            self.skipTest("Файловая система без управляющих имён: сценарий F5a пропущен")
+        marker = "CONTENT_MARKER_F5A_123"
+        repo = self.fresh_repo()
+        fx.write_skill(repo, "demo", version=1, description=f"Секрет {marker}",
+                       body=f"# {marker}\n\nТекст.\n")
+        names = [
+            "assets/файл-1.txt",
+            "assets/c1-\u0085-name.txt",
+            "assets/c1-\u009b-name.txt",
+            "assets/tab-\t-name.txt",
+            "assets/nl-\n-name.txt",
+            "assets/esc-\x1b-name.txt",
+            "assets/del-\x7f-name.txt",
+            "assets/back-\\-name.txt",
+        ]
+        try:
+            for index, rel in enumerate(names):
+                repo.write(f"skills/demo/{rel}", f"{marker}-{index}".encode("utf-8"))
+        except OSError as exc:
+            self.skipTest(f"Файловая система не поддерживает управляющие имена: {exc}")
+        base = repo.commit("base")
+        for index, rel in enumerate(names):
+            repo.write(f"skills/demo/{rel}", f"{marker}-new-{index}".encode("utf-8"))
+        fx.write_skill(repo, "demo", version=2, description=f"Секрет {marker}",
+                       body=f"# {marker}\n\nТекст.\n")
+        head = repo.commit("head")
+
+        proc_json = run_diff(repo.root, ["--base", base, "--head", head, "--json"])
+        self.assertEqual(proc_json.returncode, 0, proc_json.stdout + proc_json.stderr)
+        self.assert_no_raw_controls(proc_json.stdout)
+        self.assertNotIn(marker, proc_json.stdout + proc_json.stderr)
+        payload = json.loads(proc_json.stdout)
+        changed = by_name(payload)["demo"]["changed_files"]
+        expected = [
+            "assets/back-\\\\-name.txt",
+            "assets/c1-\u0085-name.txt",
+            "assets/c1-\u009b-name.txt",
+            "assets/del-\x7f-name.txt",
+            "assets/esc-\x1b-name.txt",
+            "assets/nl-\n-name.txt",
+            "assets/tab-\t-name.txt",
+            "assets/файл-1.txt",
+        ]
+        self.assertEqual(changed, expected)
+
+        proc_text = run_diff(repo.root, ["--base", base, "--head", head])
+        self.assertEqual(proc_text.returncode, 0, proc_text.stdout + proc_text.stderr)
+        self.assert_no_raw_controls(proc_text.stdout)
+        self.assertNotIn(marker, proc_text.stdout + proc_text.stderr)
+        self.assertEqual(len(proc_text.stdout.splitlines()), 3)
+        for token in ("\\x85", "\\x9b", "\\x09", "\\x0a", "\\x1b", "\\x7f",
+                      "файл-1.txt", "back-\\\\-name.txt"):
+            self.assertIn(token, proc_text.stdout)
+
+        repo_name = self.fresh_repo()
+        fx.write_skill(repo_name, "keep", version=1)
+        base_name = repo_name.commit("base")
+        bad_name = "bad-\u0085-\u009b-name"
+        repo_name.write(f"skills/{bad_name}/SKILL.md", fx.make_skill("demo", version=1))
+        head_name = repo_name.commit("bad name")
+        proc_json = run_diff(repo_name.root,
+                             ["--base", base_name, "--head", head_name, "--json"])
+        self.assertEqual(proc_json.returncode, 1, proc_json.stdout + proc_json.stderr)
+        self.assert_no_raw_controls(proc_json.stdout)
+        payload = json.loads(proc_json.stdout)
+        self.assertEqual(by_name(payload)[bad_name]["status"], "invalid")
+        self.assertEqual(findings(by_name(payload)[bad_name]), [
+            ("ERROR", "INVALID_CONTRACT", None, "head", 1),
+        ])
+        proc_text = run_diff(repo_name.root, ["--base", base_name, "--head", head_name])
+        self.assertEqual(proc_text.returncode, 1)
+        self.assert_no_raw_controls(proc_text.stdout)
+        self.assertIn("\\x85", proc_text.stdout)
+        self.assertIn("\\x9b", proc_text.stdout)
+
+        repo_dir = self.fresh_repo()
+        custom = "skills\u0085dir\u009b"
+        repo_dir.write(f"{custom}/demo/SKILL.md", fx.make_skill("demo", version=1))
+        base_dir = repo_dir.commit("base")
+        repo_dir.write(f"{custom}/demo/SKILL.md",
+                       fx.make_skill("demo", version=2, description="Новое"))
+        head_dir = repo_dir.commit("head")
+        proc_json = run_diff(repo_dir.root, [
+            "--base", base_dir, "--head", head_dir, "--skills-dir", custom, "--json",
+        ])
+        self.assertEqual(proc_json.returncode, 0, proc_json.stdout + proc_json.stderr)
+        self.assert_no_raw_controls(proc_json.stdout)
+        proc_text = run_diff(repo_dir.root, [
+            "--base", base_dir, "--head", head_dir, "--skills-dir", custom,
+        ])
+        self.assertEqual(proc_text.returncode, 0, proc_text.stdout + proc_text.stderr)
+        self.assert_no_raw_controls(proc_text.stdout)
+        self.assertIn("\\x85", proc_text.stdout)
+        self.assertIn("\\x9b", proc_text.stdout)
 
 
 if __name__ == "__main__":

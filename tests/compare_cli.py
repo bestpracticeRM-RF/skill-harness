@@ -299,6 +299,60 @@ class Compatibility(unittest.TestCase):
         self.assertEqual(replaced_text[0].stdout, replaced_text[1].stdout)
         self.assertEqual(replaced_text[1].stdout, control_text[1].stdout)
 
+    def test_diff_paths_and_control_chars_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: проверка путей diff пропущена")
+        if os.name != "posix":
+            self.skipTest("Файловая система без байтовых/управляющих имён: проверка пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = fx.GitRepo(Path(tmp.name) / "bytes")
+        fx.write_skill(repo, "demo", version=1)
+        first = b"skills/demo/assets/a-\xfe"
+        second = b"skills/demo/assets/a-\xff"
+        try:
+            repo.write_raw(first, b"one")
+            repo.write_raw(second, b"two")
+        except OSError as exc:
+            self.skipTest(f"Файловая система не поддерживает байтовые имена: {exc}")
+        base = repo.commit("base")
+        repo.write_raw(first, b"changed")
+        head = repo.commit("head")
+        py_json, go_json = self.diff_both(
+            repo, "--base", base, "--head", head, "--json", expected=1
+        )
+        self.assertEqual(json.loads(py_json.stdout), json.loads(go_json.stdout))
+        py_text, go_text = self.diff_both(repo, "--base", base, "--head", head, expected=1)
+        self.assertEqual(py_text.stdout, go_text.stdout)
+        self.assertEqual(json.loads(go_json.stdout)["skills"][0]["changed_files"],
+                         ["assets/a-\\xfe"])
+
+        repo2 = fx.GitRepo(Path(tmp.name) / "controls")
+        fx.write_skill(repo2, "demo", version=1)
+        names = [
+            "assets/c1-\u0085-name.txt",
+            "assets/c1-\u009b-name.txt",
+            "assets/back-\\-name.txt",
+            "assets/файл-1.txt",
+        ]
+        for index, rel in enumerate(names):
+            repo2.write(f"skills/demo/{rel}", f"v{index}".encode("utf-8"))
+        base2 = repo2.commit("base")
+        for index, rel in enumerate(names):
+            repo2.write(f"skills/demo/{rel}", f"n{index}".encode("utf-8"))
+        fx.write_skill(repo2, "demo", version=2)
+        head2 = repo2.commit("head")
+        py_json, go_json = self.diff_both(
+            repo2, "--base", base2, "--head", head2, "--json", expected=0
+        )
+        self.assertEqual(json.loads(py_json.stdout), json.loads(go_json.stdout))
+        py_text, go_text = self.diff_both(repo2, "--base", base2, "--head", head2, expected=0)
+        self.assertEqual(py_text.stdout, go_text.stdout)
+        for output in (py_json.stdout, go_json.stdout, py_text.stdout, go_text.stdout):
+            data = output.encode("utf-8")
+            self.assertNotIn(b"\xc2\x85", data)
+            self.assertNotIn(b"\xc2\x9b", data)
+
 
 
 if __name__ == "__main__":

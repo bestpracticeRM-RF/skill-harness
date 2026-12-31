@@ -691,6 +691,25 @@ func sortFindings(findings []diffFinding) []diffFinding {
 	return order
 }
 
+func displayDiffText(raw string) string {
+	var builder strings.Builder
+	for index := 0; index < len(raw); {
+		r, size := utf8.DecodeRuneInString(raw[index:])
+		if r == utf8.RuneError && size == 1 {
+			fmt.Fprintf(&builder, `\x%02x`, raw[index])
+			index++
+			continue
+		}
+		if r == '\\' {
+			builder.WriteString(`\\`)
+		} else {
+			builder.WriteRune(r)
+		}
+		index += size
+	}
+	return builder.String()
+}
+
 func newDiffSkill(name, status string) diffSkill {
 	return diffSkill{
 		Name:          name,
@@ -716,7 +735,7 @@ func classify(base, head *sideSnapshot, baseSHA, headSHA, skillsDir string) *dif
 		if head.unavailable {
 			findings = append(findings, diffFinding{Level: "ERROR", Code: "UNSUPPORTED_ENTRY", Side: strPtr("head"), Count: 1})
 		}
-		skill := newDiffSkill(skillsDir, "invalid")
+		skill := newDiffSkill(displayDiffText(skillsDir), "invalid")
 		skill.Findings = sortFindings(findings)
 		report.Skills = append(report.Skills, skill)
 		report.Summary.Invalid = 1
@@ -758,7 +777,7 @@ func classify(base, head *sideSnapshot, baseSHA, headSHA, skillsDir string) *dif
 					})
 				}
 			}
-			skill := newDiffSkill(name, "invalid")
+			skill := newDiffSkill(displayDiffText(name), "invalid")
 			skill.BaseVersion = baseVersion
 			skill.HeadVersion = headVersion
 			skill.Findings = sortFindings(findings)
@@ -770,7 +789,7 @@ func classify(base, head *sideSnapshot, baseSHA, headSHA, skillsDir string) *dif
 			if h.version != 1 {
 				findings = append(findings, diffFinding{Level: "ERROR", Code: "INITIAL_VERSION", Field: strPtr("version"), Count: 1})
 			}
-			skill := newDiffSkill(name, "added")
+			skill := newDiffSkill(displayDiffText(name), "added")
 			skill.HeadVersion = headVersion
 			skill.Findings = sortFindings(findings)
 			report.Skills = append(report.Skills, skill)
@@ -778,7 +797,7 @@ func classify(base, head *sideSnapshot, baseSHA, headSHA, skillsDir string) *dif
 		}
 		if h == nil && b != nil {
 			findings = append(findings, diffFinding{Level: "ERROR", Code: "SKILL_REMOVED", Count: 1})
-			skill := newDiffSkill(name, "removed")
+			skill := newDiffSkill(displayDiffText(name), "removed")
 			skill.BaseVersion = baseVersion
 			skill.Findings = sortFindings(findings)
 			report.Skills = append(report.Skills, skill)
@@ -787,8 +806,12 @@ func classify(base, head *sideSnapshot, baseSHA, headSHA, skillsDir string) *dif
 		changedFields := compareViews(b.view, h.view)
 		bodyChanged := b.body != h.body
 		modeChanged := b.mode != h.mode
-		changedFiles := changedResourcePaths(b.resources, h.resources)
-		contentChanged := bodyChanged || modeChanged || len(changedFiles) > 0
+		rawChangedFiles := changedResourcePaths(b.resources, h.resources)
+		changedFiles := make([]string, 0, len(rawChangedFiles))
+		for _, path := range rawChangedFiles {
+			changedFiles = append(changedFiles, displayDiffText(path))
+		}
+		contentChanged := bodyChanged || modeChanged || len(rawChangedFiles) > 0
 		if !contentChanged {
 			for _, field := range changedFields {
 				if field != "version" {
@@ -797,7 +820,7 @@ func classify(base, head *sideSnapshot, baseSHA, headSHA, skillsDir string) *dif
 				}
 			}
 		}
-		if len(changedFields) == 0 && !bodyChanged && !modeChanged && len(changedFiles) == 0 {
+		if len(changedFields) == 0 && !bodyChanged && !modeChanged && len(rawChangedFiles) == 0 {
 			continue
 		}
 		switch {
@@ -814,7 +837,7 @@ func classify(base, head *sideSnapshot, baseSHA, headSHA, skillsDir string) *dif
 		}
 		findings = append(findings, protectedFindings(b.view, h.view)...)
 		findings = append(findings, selectionFindings(b.view, h.view)...)
-		skill := newDiffSkill(name, "modified")
+		skill := newDiffSkill(displayDiffText(name), "modified")
 		skill.BaseVersion = baseVersion
 		skill.HeadVersion = headVersion
 		skill.ChangedFields = changedFields

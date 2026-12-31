@@ -196,24 +196,27 @@ def parse_tree(proc):
         mode = fields[0].decode("ascii", "replace")
         kind = fields[1].decode("ascii", "replace")
         obj = fields[2].decode("ascii", "replace")
-        name = path.decode("utf-8", "replace")
-        entries.append((mode, kind, obj, name))
+        entries.append((mode, kind, obj, path))
     return entries
 
 
 def prefixes(path):
-    parts = path.split("/")
-    return ["/".join(parts[:i]) for i in range(1, len(parts))]
+    parts = path.split(b"/")
+    return [b"/".join(parts[:i]) for i in range(1, len(parts))]
 
 
 def read_tree(root, sha, skills_dir):
+    skills_dir_b = skills_dir.encode("utf-8")
     entries = parse_tree(git(root, ["ls-tree", "-r", "-t", "-z", sha, "--", skills_dir], literal=True))
     by_path = {path: (mode, kind, obj) for mode, kind, obj, path in entries}
-    target = by_path.get(skills_dir)
+    target = by_path.get(skills_dir_b)
     if target is None:
-        ancestors = prefixes(skills_dir)
+        ancestors = prefixes(skills_dir_b)
         if ancestors:
-            shallow = parse_tree(git(root, ["ls-tree", "-z", sha, "--", *ancestors], literal=True))
+            shallow = parse_tree(git(root, [
+                "ls-tree", "-z", sha, "--",
+                *[os.fsdecode(path) for path in ancestors],
+            ], literal=True))
             for mode, _kind, _obj, path in shallow:
                 if path in ancestors and mode in ("120000", "160000"):
                     return {"present": True, "unsupported_dir": True, "skills": {}}
@@ -224,23 +227,23 @@ def read_tree(root, sha, skills_dir):
     if mode != "040000":
         return {"present": False, "unsupported_dir": False, "skills": {}}
 
-    prefix = skills_dir + "/"
+    prefix = skills_dir_b + b"/"
     grouped = {}
     for mode, kind, obj, path in entries:
         if not path.startswith(prefix):
             continue
         rest = path[len(prefix):]
-        if rest == "":
+        if rest == b"":
             continue
-        first, _sep, tail = rest.partition("/")
-        if first.startswith(".") or first.startswith("_"):
+        first, _sep, tail = rest.partition(b"/")
+        if first.startswith(b".") or first.startswith(b"_"):
             continue
         grouped.setdefault(first, []).append((tail, mode, kind, obj))
 
     skills = {}
     for name in sorted(grouped):
         items = grouped[name]
-        root_entries = [item for item in items if item[0] == ""]
+        root_entries = [item for item in items if item[0] == b""]
         unsupported = 0
         child_unsupported = False
         tree_root = False
@@ -258,16 +261,16 @@ def read_tree(root, sha, skills_dir):
         resources = {}
         if tree_root:
             for rest, mode, _kind, obj in items:
-                if rest == "":
+                if rest == b"":
                     continue
                 if mode in ("120000", "160000"):
                     unsupported += 1
-                    if rest == "SKILL.md":
+                    if rest == b"SKILL.md":
                         skill_md_unsupported = True
                 elif mode == "040000":
                     continue
                 elif mode.startswith("100"):
-                    if rest == "SKILL.md":
+                    if rest == b"SKILL.md":
                         skill_md = (mode, obj)
                     else:
                         resources[rest] = (mode, obj)
@@ -336,7 +339,8 @@ def parse_contract(name, content):
     if error:
         return None, None, None, {"INVALID_CONTRACT": 1}
     problems = validate_skills.Problems()
-    validate_skills.check_contract(data, Path(name), problems, name, check_files=False)
+    dir_name = name.decode("utf-8", "surrogateescape") if isinstance(name, bytes) else name
+    validate_skills.check_contract(data, Path(dir_name), problems, dir_name, check_files=False)
     if any(level == "ERROR" for level, _path, _message in problems.items):
         issues["INVALID_CONTRACT"] = 1
         return None, None, None, issues
@@ -390,6 +394,30 @@ def snapshot_from_blobs(tree, blobs):
 
 
 # --- Сравнение и правила ----------------------------------------------------
+
+def display_text(value):
+    """Обратимое представление имён и путей для отчёта.
+
+    Допустимые символы Unicode сохраняются, кроме обратной косой черты: она
+    удваивается. Каждый невалидный байт заменяется текстом \\xHH. Так
+    невалидный байт, буквальная обратная косая черта и символ U+FFFD
+    различаются, а сортировка выполняется по исходным байтам пути.
+    """
+    parts = []
+    for char in value:
+        code = ord(char)
+        if 0xDC80 <= code <= 0xDCFF:
+            parts.append(f"\\x{code - 0xDC00:02x}")
+        elif char == "\\":
+            parts.append("\\\\")
+        else:
+            parts.append(char)
+    return "".join(parts)
+
+
+def display_bytes(raw):
+    return display_text(raw.decode("utf-8", "surrogateescape"))
+
 
 def compare_fields(base_data, head_data):
     changed = []
@@ -458,7 +486,7 @@ def classify(base, head, base_sha, head_sha, skills_dir):
                 "errors": len(findings), "reviews": 0,
             },
             "skills": [{
-                "name": skills_dir,
+                "name": display_text(skills_dir),
                 "status": "invalid",
                 "base_version": None,
                 "head_version": None,
@@ -483,7 +511,7 @@ def classify(base, head, base_sha, head_sha, skills_dir):
                     level = "ERROR"
                     findings.append(finding(level, code, None, side, skill["issues"][code]))
             skills.append({
-                "name": name,
+                "name": display_bytes(name),
                 "status": "invalid",
                 "base_version": base_version,
                 "head_version": head_version,
@@ -499,7 +527,7 @@ def classify(base, head, base_sha, head_sha, skills_dir):
             if h["version"] != 1:
                 findings.append(finding("ERROR", "INITIAL_VERSION", "version", None))
             skills.append({
-                "name": name,
+                "name": display_bytes(name),
                 "status": "added",
                 "base_version": None,
                 "head_version": h["version"],
@@ -513,7 +541,7 @@ def classify(base, head, base_sha, head_sha, skills_dir):
         if h is None and b is not None:
             findings.append(finding("ERROR", "SKILL_REMOVED", None, None))
             skills.append({
-                "name": name,
+                "name": display_bytes(name),
                 "status": "removed",
                 "base_version": b["version"],
                 "head_version": None,
@@ -528,14 +556,15 @@ def classify(base, head, base_sha, head_sha, skills_dir):
         changed_fields = compare_fields(b["data"], h["data"])
         body_changed = b["body"] != h["body"]
         mode_changed = b["mode"] != h["mode"]
-        changed_files = changed_resource_paths(b["resources"], h["resources"])
+        raw_changed_files = changed_resource_paths(b["resources"], h["resources"])
+        changed_files = [display_bytes(path) for path in raw_changed_files]
         content_changed = (
             any(field != "version" for field in changed_fields)
             or body_changed
             or mode_changed
-            or bool(changed_files)
+            or bool(raw_changed_files)
         )
-        if not changed_fields and not body_changed and not mode_changed and not changed_files:
+        if not changed_fields and not body_changed and not mode_changed and not raw_changed_files:
             continue
         if h["version"] < b["version"]:
             findings.append(finding("ERROR", "VERSION_DECREASED", "version", None))
@@ -549,7 +578,7 @@ def classify(base, head, base_sha, head_sha, skills_dir):
         findings.extend(protected_findings(b["data"], h["data"]))
         findings.extend(selection_findings(b["data"], h["data"]))
         skills.append({
-            "name": name,
+            "name": display_bytes(name),
             "status": "modified",
             "base_version": b["version"],
             "head_version": h["version"],
@@ -599,7 +628,7 @@ def escape_text(value):
     parts = []
     for char in value:
         code = ord(char)
-        if code < 0x20 or code == 0x7F:
+        if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F:
             parts.append(f"\\x{code:02x}")
         else:
             parts.append(char)
@@ -617,7 +646,7 @@ def list_text(items):
 def render_text(report, skills_dir):
     summary = report["summary"]
     lines = [
-        f"Сравнение {escape_text(skills_dir)}: {report['base']}..{report['head']}",
+        f"Сравнение {escape_text(display_text(skills_dir))}: {report['base']}..{report['head']}",
         "Скиллов: добавлено {added}, удалено {removed}, изменено {modified}, "
         "некорректно {invalid}; ошибок: {errors}, на ревью: {reviews}".format(**summary),
     ]
@@ -647,8 +676,19 @@ def render_text(report, skills_dir):
     return "\n".join(lines) + "\n"
 
 
+def escape_json_controls(text):
+    parts = []
+    for char in text:
+        code = ord(char)
+        if code == 0x7F or 0x80 <= code <= 0x9F:
+            parts.append(f"\\u{code:04x}")
+        else:
+            parts.append(char)
+    return "".join(parts)
+
+
 def render_json(report):
-    return json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    return escape_json_controls(json.dumps(report, ensure_ascii=False, indent=2)) + "\n"
 
 
 def main(argv=None):

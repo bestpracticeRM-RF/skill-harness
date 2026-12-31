@@ -451,6 +451,13 @@ def build_project(root, count, *, journal=False, include_tools=True):
     if not isinstance(count, int) or count < 1:
         raise ValueError("количество скиллов должно быть положительным целым числом")
     root = Path(root)
+    if root.is_symlink():
+        raise ValueError(f"корень синтетического проекта не может быть символической ссылкой: {root}")
+    if root.exists():
+        if not root.is_dir():
+            raise ValueError(f"корень синтетического проекта должен быть каталогом: {root}")
+        if any(root.iterdir()):
+            raise ValueError(f"каталог синтетического проекта должен быть пустым: {root}")
     root.mkdir(parents=True, exist_ok=True)
     skills_dir = root / "skills"
     for index in range(1, count + 1):

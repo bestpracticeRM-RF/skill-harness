@@ -274,13 +274,13 @@ func pyIntDigits(text string, base int) (*big.Int, error) {
 		return nil, errYAMLParse
 	}
 	sign := big.NewInt(1)
-	if strings.HasPrefix(digits, "+") {
+	if digits[0] == '+' {
 		digits = digits[1:]
-	} else if strings.HasPrefix(digits, "-") {
+	} else if digits[0] == '-' {
 		sign = big.NewInt(-1)
 		digits = digits[1:]
 	}
-	if digits == "" {
+	if digits == "" || digits[0] == '+' || digits[0] == '-' {
 		return nil, errYAMLParse
 	}
 	value, ok := new(big.Int).SetString(digits, base)
@@ -369,7 +369,11 @@ func parseExplicitYAMLInt(raw string) (int64, error) {
 	case strings.HasPrefix(value, "0x"):
 		result, err = pyIntDigits(value[2:], 16)
 	case value[0] == '0':
-		result, err = pyIntDigits(value, 8)
+		if len(value) >= 2 && (value[1] == 'o' || value[1] == 'O') {
+			result, err = pyIntDigits(value[2:], 8)
+		} else {
+			result, err = pyIntDigits(value, 8)
+		}
 	case strings.Contains(value, ":"):
 		result = big.NewInt(0)
 		for _, part := range strings.Split(value, ":") {

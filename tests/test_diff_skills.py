@@ -234,12 +234,47 @@ class VersionLimitsTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(json.loads(rows[0])["version"], 2)
 
+    def test_explicit_int_sign_prefix_and_log_decimal(self):
+        self.write_skill(fx.make_skill("demo", version=1).replace(
+            "version: 1", 'version: !!int "+++2"', 1
+        ))
+        validate = self.validate()
+        self.assertEqual(validate.returncode, 1, validate.stdout + validate.stderr)
+        self.assertNotIn("Traceback", validate.stdout + validate.stderr)
+        log = self.log()
+        self.assertEqual(log.returncode, 2, log.stdout + log.stderr)
+        self.assertFalse(self.journal.exists())
+        brief = self.brief()
+        self.assertEqual(brief.returncode, 2, brief.stdout + brief.stderr)
+
+        self.write_skill(fx.make_skill("demo", version=1).replace(
+            "version: 1", 'version: !!int "0o2"', 1
+        ))
+        validate = self.validate()
+        self.assertEqual(validate.returncode, 0, validate.stdout + validate.stderr)
+        log = self.log()
+        self.assertEqual(log.returncode, 0, log.stdout + log.stderr)
+        row = json.loads(self.journal.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(row["version"], 2)
+
+        self.write_skill(fx.make_skill("demo", version=1))
+        self.journal.unlink()
+        log = self.log("--version", "010")
+        self.assertEqual(log.returncode, 0, log.stdout + log.stderr)
+        row = json.loads(self.journal.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(row["version"], 10)
+        existing = self.journal.read_bytes()
+        log = self.log("--version", "0x10")
+        self.assertEqual(log.returncode, 2, log.stdout + log.stderr)
+        self.assertEqual(self.journal.read_bytes(), existing)
+
     def test_negative_versions_validate_log_brief(self):
         expressions = [
             '" 2 "',
             '!!str "2"',
             '!!int ""',
             '!!int "   "',
+            '!!int "+++2"',
             "true",
             "2.0",
             "0",
@@ -1555,6 +1590,7 @@ class DiffGitTests(unittest.TestCase):
             '!!str "2"',
             '!!int ""',
             '!!int "   "',
+            '!!int "+++2"',
             "true",
             "2.0",
             "0",
@@ -1614,6 +1650,9 @@ class DiffGitTests(unittest.TestCase):
     def test_v1_v2_v3_valid_versions_diff_boundaries(self):
         cases = [
             ("explicit-int-spaces", 1, '!!int " 2 "', 2, 0, [], ["description", "version"]),
+            ("explicit-int-plus", 1, '!!int "+2"', 2, 0, [], ["description", "version"]),
+            ("explicit-int-octal-prefix", 1, '!!int "0o2"', 2, 0, [],
+             ["description", "version"]),
             ("sexagesimal-max", 9223372036854775806,
              "153722867280912930:07", 9223372036854775807, 0, [],
              ["description", "version"]),

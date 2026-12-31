@@ -7,6 +7,9 @@ import tempfile
 import unittest
 
 from harness_cli import ROOT, cli
+from regress_fixtures import write_regress_subset
+
+EXAMPLE = ROOT / "skills" / "example-check-image-tag"
 
 
 class CheckTests(unittest.TestCase):
@@ -14,12 +17,12 @@ class CheckTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for folder in ("tools", "skills"):
-            shutil.copytree(ROOT / folder, self.root / folder)
-        (self.root / "kit").mkdir()
-        table = (ROOT / "kit/REGRESS.md").read_text(encoding="utf-8")
-        table = re.sub(r"test_\w+\.\w+\.test_\w+", "test_stub.Stub.test_example", table)
-        (self.root / "kit/REGRESS.md").write_text(table, encoding="utf-8")
+        shutil.copytree(ROOT / "tools", self.root / "tools")
+        shutil.copytree(EXAMPLE, self.root / "skills" / EXAMPLE.name)
+        table = write_regress_subset(self.root / "kit" / "REGRESS.md", [EXAMPLE.name])
+        text = re.sub(r"test_\w+\.\w+\.test_\w+", "test_stub.Stub.test_example",
+                      table.read_text(encoding="utf-8"))
+        table.write_text(text, encoding="utf-8")
         (self.root / "tests").mkdir()
 
     def check(self, body):

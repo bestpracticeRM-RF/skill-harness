@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from harness_cli import ROOT, SCRIPTS
+from regress_fixtures import write_regress_subset
 
 SKILL = "example-check-image-tag"
 
@@ -19,8 +20,10 @@ class Compatibility(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "test project"
-        for directory in ("kit", "skills", "tools"):
+        for directory in ("kit", "tools"):
             shutil.copytree(ROOT / directory, self.root / directory)
+        shutil.copytree(ROOT / "skills" / SKILL, self.root / "skills" / SKILL)
+        write_regress_subset(self.root / "kit" / "REGRESS.md", [SKILL])
         self.journal = self.root / "sample.jsonl"
 
     def both(self, cmd, *args, status=0):

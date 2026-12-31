@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from harness_cli import ROOT, cli
+from regress_fixtures import write_regress_subset
 
 EXAMPLE = ROOT / "skills" / "example-check-image-tag"
 SAMPLE = ROOT / "runs" / "runs.sample.jsonl"
@@ -23,6 +24,7 @@ class ToolsTests(unittest.TestCase):
         self.original = self.skill_file.read_text(encoding="utf-8")
         self.version = re.search(r"^version: [0-9]+$", self.original, flags=re.MULTILINE).group()
         self.journal = self.base / "runs" / "runs.jsonl"
+        self.regress = write_regress_subset(self.base / "kit" / "REGRESS.md", [EXAMPLE.name])
 
     def log(self, *args):
         command = [
@@ -179,7 +181,8 @@ class ToolsTests(unittest.TestCase):
 
     def test_brief_filters_old_and_practice_and_omits_free_text(self):
         command = [*cli("brief"), "--skill", EXAMPLE.name,
-                   "--journal", str(self.journal), "--skills-dir", str(self.skills)]
+                   "--journal", str(self.journal), "--skills-dir", str(self.skills),
+                   "--regress", str(self.regress)]
 
         def brief():
             return subprocess.check_output(command, text=True, timeout=60)
@@ -196,6 +199,37 @@ class ToolsTests(unittest.TestCase):
         self.assertNotIn("Строка 2", text)
         self.assertIn("R-001", text)
         self.assertNotIn("PRIVATE_", text)
+
+    def test_brief_isolated_from_other_skills(self):
+        other_name = "second-check-image-tag"
+        other = self.skills / other_name
+        shutil.copytree(EXAMPLE, other)
+        other_skill = other / "SKILL.md"
+        other_skill.write_text(
+            other_skill.read_text(encoding="utf-8").replace(
+                f"name: {EXAMPLE.name}", f"name: {other_name}"
+            ),
+            encoding="utf-8",
+        )
+        extra = "\n".join([
+            f"| R-101 | {other_name} | Запрос 1 | Ожидание 1 | фикстура | 2026-12-31 | активен | успех | вручную |",
+            f"| R-102 | {other_name} | Запрос 2 | Ожидание 2 | фикстура | 2026-12-31 | активен | отказ | вручную |",
+            f"| R-103 | {other_name} | Запрос 3 | Ожидание 3 | фикстура | 2026-12-31 | активен | нет данных | вручную |",
+            f"| R-104 | {other_name} | Запрос 4 | Ожидание 4 | фикстура | 2026-12-31 | активен | выбор | вручную |",
+            f"| R-105 | {other_name} | Запрос 5 | Ожидание 5 | фикстура | 2026-12-31 | активен | контрпример | вручную |",
+        ])
+        self.regress.write_text(self.regress.read_text(encoding="utf-8").rstrip() + "\n" + extra + "\n",
+                                encoding="utf-8")
+        proc = subprocess.run(
+            [*cli("brief"), "--skill", EXAMPLE.name, "--journal", str(self.journal),
+             "--skills-dir", str(self.skills), "--regress", str(self.regress)],
+            text=True, capture_output=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("R-001", proc.stdout)
+        self.assertNotIn("R-101", proc.stdout)
+        self.assertNotIn(other_name, proc.stdout)
+        self.assertIn("Рабочих прогонов этой версии — 0.", proc.stdout)
 
     def test_brief_tolerates_legacy_table_warning(self):
         legacy = self.base / "REGRESS.md"

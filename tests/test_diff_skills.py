@@ -142,6 +142,7 @@ class DiffArgumentsTests(unittest.TestCase):
         self.assertEqual(validate.stderr, "")
 
 
+
 class DiffGitTests(unittest.TestCase):
     def setUp(self):
         if not fx.HAVE_GIT:
@@ -1085,6 +1086,18 @@ class DiffGitTests(unittest.TestCase):
             ("merge-version",
              lambda text: text.replace(
                  "version: 1", "version: 1\n<<: {version: 2}", 1)),
+            ("str-tag-on-sequence",
+             lambda text: text.replace(
+                 'allowed_tools:\n  - "read"', "allowed_tools: !!str [read]", 1)),
+            ("unknown-tag-on-sequence",
+             lambda text: text.replace(
+                 'allowed_tools:\n  - "read"', "allowed_tools: !typo [read]", 1)),
+            ("bool-constructor-error",
+             lambda text: text.replace(
+                 'description: "Проверка demo"', "description: !!bool what", 1)),
+            ("int-constructor-error",
+             lambda text: text.replace(
+                 "version: 1", 'version: !!int ""', 1)),
         ]
         valid_text = fx.make_skill("demo", version=1)
         for name, mutate in invalid_cases:
@@ -1142,6 +1155,10 @@ class DiffGitTests(unittest.TestCase):
                 "version: 1", "version: 2", 1).replace(
                 "name: demo", "name: !!str demo", 1).replace(
                 'description: "Проверка demo"', 'description: "Другое"', 1)),
+            ("tag-seq-list", lambda text: text.replace(
+                "version: 1", "version: 2", 1).replace(
+                'allowed_tools:\n  - "read"', "allowed_tools: !!seq [read]", 1).replace(
+                'description: "Проверка demo"', 'description: "Другое"', 1)),
         ]
         for name, mutate in positive_cases:
             with self.subTest(case=name):
@@ -1160,7 +1177,7 @@ class DiffGitTests(unittest.TestCase):
 
     def assert_no_raw_controls(self, output):
         data = output.encode("utf-8")
-        for sequence in (b"\xc2\x85", b"\xc2\x9b", b"\x1b", b"\x7f", b"\t"):
+        for sequence in (b"\xc2\u0085", b"\xc2\u009b", b"\u001b", b"\u007f", b"\t"):
             self.assertNotIn(sequence, data)
 
     def test_f5a_control_characters_in_names_paths_and_skill_dir(self):
@@ -1176,8 +1193,8 @@ class DiffGitTests(unittest.TestCase):
             "assets/c1-\u009b-name.txt",
             "assets/tab-\t-name.txt",
             "assets/nl-\n-name.txt",
-            "assets/esc-\x1b-name.txt",
-            "assets/del-\x7f-name.txt",
+            "assets/esc-\u001b-name.txt",
+            "assets/del-\u007f-name.txt",
             "assets/back-\\-name.txt",
         ]
         try:
@@ -1202,8 +1219,8 @@ class DiffGitTests(unittest.TestCase):
             "assets/back-\\\\-name.txt",
             "assets/c1-\u0085-name.txt",
             "assets/c1-\u009b-name.txt",
-            "assets/del-\x7f-name.txt",
-            "assets/esc-\x1b-name.txt",
+            "assets/del-\u007f-name.txt",
+            "assets/esc-\u001b-name.txt",
             "assets/nl-\n-name.txt",
             "assets/tab-\t-name.txt",
             "assets/файл-1.txt",
@@ -1215,7 +1232,7 @@ class DiffGitTests(unittest.TestCase):
         self.assert_no_raw_controls(proc_text.stdout)
         self.assertNotIn(marker, proc_text.stdout + proc_text.stderr)
         self.assertEqual(len(proc_text.stdout.splitlines()), 3)
-        for token in ("\\x85", "\\x9b", "\\x09", "\\x0a", "\\x1b", "\\x7f",
+        for token in ("\\u0085", "\\u009b", "\\u0009", "\\u000a", "\\u001b", "\\u007f",
                       "файл-1.txt", "back-\\\\-name.txt"):
             self.assertIn(token, proc_text.stdout)
 
@@ -1237,8 +1254,8 @@ class DiffGitTests(unittest.TestCase):
         proc_text = run_diff(repo_name.root, ["--base", base_name, "--head", head_name])
         self.assertEqual(proc_text.returncode, 1)
         self.assert_no_raw_controls(proc_text.stdout)
-        self.assertIn("\\x85", proc_text.stdout)
-        self.assertIn("\\x9b", proc_text.stdout)
+        self.assertIn("\\u0085", proc_text.stdout)
+        self.assertIn("\\u009b", proc_text.stdout)
 
         repo_dir = self.fresh_repo()
         custom = "skills\u0085dir\u009b"
@@ -1257,8 +1274,9 @@ class DiffGitTests(unittest.TestCase):
         ])
         self.assertEqual(proc_text.returncode, 0, proc_text.stdout + proc_text.stderr)
         self.assert_no_raw_controls(proc_text.stdout)
-        self.assertIn("\\x85", proc_text.stdout)
-        self.assertIn("\\x9b", proc_text.stdout)
+        self.assertIn("\\u0085", proc_text.stdout)
+        self.assertIn("\\u009b", proc_text.stdout)
+
 
 
 if __name__ == "__main__":

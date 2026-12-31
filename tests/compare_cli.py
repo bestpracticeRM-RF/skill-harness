@@ -368,6 +368,13 @@ class Compatibility(unittest.TestCase):
             lambda text: text.replace("version: 1", "version: 2", 1).replace(
                 "effects: none", "effects: none\nnull: 1", 1),
             lambda text: text.replace("version: 1", "version: 1\n<<: {version: 2}", 1),
+            lambda text: text.replace(
+                'allowed_tools:\n  - "read"', "allowed_tools: !!str [read]", 1),
+            lambda text: text.replace(
+                'allowed_tools:\n  - "read"', "allowed_tools: !typo [read]", 1),
+            lambda text: text.replace(
+                'description: "Проверка demo"', "description: !!bool what", 1),
+            lambda text: text.replace("version: 1", 'version: !!int ""', 1),
         ]
         for index, mutate in enumerate(invalid_cases):
             with self.subTest(case=index):
@@ -389,6 +396,9 @@ class Compatibility(unittest.TestCase):
                 'description: "Проверка demo"', 'description: "12:30"', 1),
             lambda text: text.replace("version: 1", "version: 2", 1).replace(
                 'description: "Проверка demo"', "description: !!str 12:30", 1),
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                'allowed_tools:\n  - "read"', "allowed_tools: !!seq [read]", 1).replace(
+                'description: "Проверка demo"', 'description: "Другое"', 1),
         ]
         for index, mutate in enumerate(positive_cases):
             with self.subTest(positive=index):

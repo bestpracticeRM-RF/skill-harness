@@ -82,6 +82,9 @@ func flattenYAMLMap(node *yaml.Node, stack map[*yaml.Node]bool) ([]yamlPair, err
 	if node.Kind != yaml.MappingNode {
 		return nil, errYAMLParse
 	}
+	if node.Style&yaml.TaggedStyle != 0 && node.ShortTag() != "!!map" {
+		return nil, errYAMLParse
+	}
 	if stack[node] {
 		return nil, errYAMLParse
 	}
@@ -140,6 +143,17 @@ func yamlToValue(node *yaml.Node, depth int) (any, error) {
 	node, err := yamlDeref(node)
 	if err != nil {
 		return nil, err
+	}
+	tagged := node.Style&yaml.TaggedStyle != 0
+	switch node.Kind {
+	case yaml.SequenceNode:
+		if tagged && node.ShortTag() != "!!seq" {
+			return nil, errYAMLParse
+		}
+	case yaml.MappingNode:
+		if tagged && node.ShortTag() != "!!map" {
+			return nil, errYAMLParse
+		}
 	}
 	switch node.Kind {
 	case yaml.MappingNode:

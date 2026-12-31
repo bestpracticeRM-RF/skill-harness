@@ -104,6 +104,8 @@ def rel(path):
 
 def parse_front_matter(text):
     """Возвращает (словарь, тело, ошибка или None)."""
+    if yaml is None:
+        return None, "", "нужен PyYAML (pip install -r requirements.txt)"
     lines = text.replace("\r\n", "\n").split("\n")
     if not lines or lines[0].strip() != "---":
         return None, "", "файл должен начинаться со строки ---"
@@ -115,7 +117,7 @@ def parse_front_matter(text):
                 data = yaml.load(raw, Loader=ContractLoader)
             except ValueError:
                 return None, body, "front-matter содержит повтор ключа или неверное значение YAML"
-            except (yaml.YAMLError, RecursionError, OverflowError) as exc:
+            except Exception as exc:
                 return None, body, f"front-matter не разбирается как YAML: {exc.__class__.__name__}"
             if not isinstance(data, dict):
                 return None, body, "front-matter должен быть словарём"

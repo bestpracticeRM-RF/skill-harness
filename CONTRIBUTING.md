@@ -27,7 +27,7 @@
 | `check.go` | строгая проверка и запуск unittest через Python |
 | `journal.go`, `report.go`, `sensitive.go` | журнал прогонов, отчёты и фильтр чувствительных данных |
 | `tools/` | эталонная реализация CLI на Python, включая `diff_skills.py`, общий словарь `trigger_terms.txt` и вспомогательные скрипты |
-| `tests/` | общий набор unittest для Go и Python, `compare_cli.py`, `regress_fixtures.py`, `diff_fixture.py` и масштабные `scale_fixture.py` / `scale_cli.py` |
+| `tests/` | общий набор unittest для Go и Python, `compare_cli.py`, `version_corpus.py`, `regress_fixtures.py`, `diff_fixture.py` и масштабные `scale_fixture.py` / `scale_cli.py` |
 | `skills/` | скиллы с `SKILL.md`, ресурсами и скриптами |
 | `kit/` | методические материалы: автору, ревьюеру, регрессии и пересмотр |
 | `docs/` | контракт, замысел, пробелы и правила роутинга |
@@ -346,5 +346,16 @@ python tools/diff_skills.py --root . --base main --head HEAD --json
 - `--skills-dir` — непустой относительный путь внутри репозитория; абсолютные пути, `..` и корень отклоняются. Каталог может отсутствовать в рабочей копии: читаются только объекты Git.
 
 Тесты D01–D12 лежат в `tests/test_diff_skills.py`, совместимость Go и Python — в `tests/compare_cli.py`. Временные репозитории создаёт `tests/diff_fixture.py`; D12 использует `tests/scale_fixture.py` до `git init` в пустом каталоге. Тесты не зависят от `.git` рабочей копии, не меняют глобальный Git config и при отсутствии Git пропускают интеграционные случаи, отдельно проверяя код `2`.
+
+### Сравнительный корпус версий
+
+`tests/version_corpus.py` детерминированно строит 3561 уникальную запись YAML для `version` без сети, случайности и новых зависимостей: разные системы цифр Unicode Nd, знаки, пробелы, разделители, основания, шестидесятеричные числа, границы и ошибочные формы. `test_version_yaml_corpus_compatibility` в `tests/compare_cli.py` раскладывает случаи по пакетам временных Git-репозиториев и сравнивает полный разобранный `diff --json`, коды и каждое ожидаемое значение; при ошибке печатает исходный литерал, ожидание и фактический результат. Запуск и воспроизведение:
+
+```bash
+make compare
+python tests/compare_cli.py ./bin/skill-harness
+```
+
+Корпус входит в `make compare` и `make ci`. Для повторения в чистом архиве без `.git` распакуй `git archive HEAD` во временный каталог, собери `go build -o bin/skill-harness .` и запусти `python tests/compare_cli.py ./bin/skill-harness`; тест выводит число уникальных случаев, пакетов и затраченное время.
 
 В 0.4.0 вне `diff`: индекс и незакоммиченные файлы, сравнение каталогов с диска, автоматические исправления, разрешения через флаг, распознавание переименований и проверка истории PR в Actions. Не встраивай `diff` в `check`: команда запускается явно.

@@ -15,6 +15,8 @@ go build -o bin/skill-harness .
 
 В Windows укажи при сборке `-o bin/skill-harness.exe`. Для команд `log`, `report`, `brief` и `conflicts` достаточно бинарника и файлов проекта. Корень задаётся флагом `--root`, затем переменной `SKILL_HARNESS_ROOT`, по умолчанию используется текущий каталог. Относительные пути в `--skills-dir`, `--regress` и `--journal` отсчитываются от этого корня.
 
+Для разработки в Linux и WSL есть [Makefile](Makefile): `make setup`, `make build`, `make check`. Руководство разработчика, описание целей и команды для Windows без GNU Make — в [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Проверка скиллов
 
 Для `check` подготовь Python 3.9 или новее и PyYAML; в CI проверяются Python 3.12 и 3.13. В Linux и macOS активируй окружение командой `source .venv/bin/activate`, в PowerShell используй `.\.venv\Scripts\Activate.ps1`.
@@ -83,6 +85,31 @@ python tests/compare_cli.py ./bin/skill-harness
 | `log` | `tools/log_run.py` |
 | `report` | `tools/runs_report.py` |
 | `brief` | `tools/revise_brief.py` |
+
+## Команды Makefile
+
+Для Linux и WSL основные действия собраны в [Makefile](Makefile). Подробное описание, переменные и вариант для Windows без GNU Make — в [CONTRIBUTING.md](CONTRIBUTING.md).
+
+| Команда | Назначение |
+|---|---|
+| `make help` | Список команд с описаниями |
+| `make setup` | Создать `.venv`, установить зависимости Python и скачать Go-модули |
+| `make build` | Собрать `bin/skill-harness` |
+| `make test` | Запустить Go- и Python-тесты |
+| `make validate` | Строгая валидация контрактов |
+| `make conflicts` | Проверить общие и похожие триггеры скиллов |
+| `make check` | Полная локальная приёмка Go и Python реализаций |
+| `make compare` | Сравнить Go CLI с Python-эталоном |
+| `make vet` | Статический анализ Go |
+| `make report` | Отчёт по журналу; по умолчанию `runs/runs.sample.jsonl`, путь меняется через `JOURNAL=...` |
+| `make ci` | Полный набор проверок CI |
+| `make clean` | Удалить артефакты сборки |
+
+## CI и проверка перед PR
+
+В GitHub Actions два задания. `check` запускает Python-эталон на Python 3.12 и 3.13, `go` проверяет Go-модули, выполняет `go vet ./...`, `go test ./...`, собирает CLI, запускает `./bin/skill-harness check` и сравнение `tests/compare_cli.py`. Оба задания используют цели Makefile; проверка конфликтов входит в `check`.
+
+Перед Pull Request выполните `make ci` (в Windows без GNU Make — команды из [CONTRIBUTING.md](CONTRIBUTING.md)) и убедитесь, что `git diff --check` не выводит замечаний.
 
 ## Работа со скиллом
 

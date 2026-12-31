@@ -12,3 +12,7 @@ runs/runs.jsonl
 /bin/
 /skill-harness
 /skill-harness.exe
+
+# Локальные записи агента для текущего worktree.
+/.agents/HANDOFF.md
+/.agents/DECISIONS.md

@@ -17,6 +17,8 @@ go build -o bin/skill-harness .
 
 Для разработки в Linux и WSL есть [Makefile](Makefile): `make setup`, `make build`, `make check`. Руководство разработчика, описание целей и команды для Windows без GNU Make — в [CONTRIBUTING.md](CONTRIBUTING.md).
 
+[История изменений](CHANGELOG.md) · [Планы развития](ROADMAP.md) · [Правила для агентов](AGENTS.md)
+
 ## Проверка скиллов
 
 Для `check` подготовь Python 3.9 или новее и PyYAML; в CI проверяются Python 3.12 и 3.13. В Linux и macOS активируй окружение командой `source .venv/bin/activate`, в PowerShell используй `.\.venv\Scripts\Activate.ps1`.

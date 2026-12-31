@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from runlog import FAILURE_CLASSES, RUN_KINDS, SKILL_RE, VERDICTS, append_record
+import validate_skills
 from validate_skills import parse_front_matter
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,6 +39,9 @@ def find_skill(directory, name):
 
 
 def main(argv=None):
+    if validate_skills.yaml is None:
+        print("ERROR: нужен PyYAML (pip install -r requirements.txt)")
+        return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--journal", default=str(ROOT / "runs" / "runs.jsonl"))
     parser.add_argument("--skills-dir", default=str(ROOT / "skills"))

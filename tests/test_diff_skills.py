@@ -141,6 +141,38 @@ class DiffArgumentsTests(unittest.TestCase):
         self.assertIn("PyYAML", validate.stdout)
         self.assertEqual(validate.stderr, "")
 
+        for name, argv in (
+            ("log_run.py", [
+                "--journal", str(self.dir / "journal.jsonl"),
+                "--skills-dir", str(self.dir / "skills"),
+                "--skill", "demo", "--request", "x", "--verdict", "ok",
+            ]),
+            ("revise_brief.py", [
+                "--skill", "demo",
+                "--skills-dir", str(self.dir / "skills"),
+                "--regress", str(self.dir / "REGRESS.md"),
+                "--journal", str(self.dir / "journal.jsonl"),
+            ]),
+        ):
+            with self.subTest(script=name):
+                code = (
+                    "import runpy,sys;"
+                    f"sys.path.insert(0,{tools!r});"
+                    f"sys.argv={[name, *argv]!r};"
+                    f"runpy.run_path({str(ROOT / 'tools' / name)!r},run_name='__main__')"
+                )
+                proc = subprocess.run(
+                    [sys.executable, "-I", "-S", "-c", code],
+                    cwd=self.dir,
+                    text=True,
+                    capture_output=True,
+                    timeout=60,
+                )
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                self.assertIn("PyYAML", proc.stdout)
+                self.assertEqual(proc.stderr, "")
+                self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+        self.assertFalse((self.dir / "journal.jsonl").exists())
 
 
 class DiffGitTests(unittest.TestCase):

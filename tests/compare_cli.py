@@ -353,6 +353,58 @@ class Compatibility(unittest.TestCase):
             self.assertNotIn(b"\xc2\x85", data)
             self.assertNotIn(b"\xc2\x9b", data)
 
+    def test_diff_yaml_types_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: проверка YAML diff пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        valid = fx.make_skill("demo", version=1)
+        invalid_cases = [
+            lambda text: text.replace("version: 1", "version: 0o2", 1),
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                'description: "Проверка demo"', "description: 12:30", 1),
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                "name: demo", "name: !!binary ZGVtbw==", 1),
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                "effects: none", "effects: none\nnull: 1", 1),
+            lambda text: text.replace("version: 1", "version: 1\n<<: {version: 2}", 1),
+        ]
+        for index, mutate in enumerate(invalid_cases):
+            with self.subTest(case=index):
+                repo = fx.GitRepo(Path(tmp.name) / f"invalid-{index}")
+                fx.write_skill(repo, "demo", valid)
+                base = repo.commit("base")
+                fx.write_skill(repo, "demo", mutate(valid))
+                head = repo.commit("head")
+                py, go = self.diff_both(
+                    repo, "--base", base, "--head", head, "--json", expected=1
+                )
+                self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+                py_text, go_text = self.diff_both(
+                    repo, "--base", base, "--head", head, expected=1
+                )
+                self.assertEqual(py_text.stdout, go_text.stdout)
+        positive_cases = [
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                'description: "Проверка demo"', 'description: "12:30"', 1),
+            lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                'description: "Проверка demo"', "description: !!str 12:30", 1),
+        ]
+        for index, mutate in enumerate(positive_cases):
+            with self.subTest(positive=index):
+                repo = fx.GitRepo(Path(tmp.name) / f"positive-{index}")
+                fx.write_skill(repo, "demo", valid)
+                base = repo.commit("base")
+                fx.write_skill(repo, "demo", mutate(valid))
+                head = repo.commit("head")
+                py, go = self.diff_both(
+                    repo, "--base", base, "--head", head, "--json", expected=0
+                )
+                self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+                py_text, go_text = self.diff_both(
+                    repo, "--base", base, "--head", head, expected=0
+                )
+                self.assertEqual(py_text.stdout, go_text.stdout)
 
 
 if __name__ == "__main__":

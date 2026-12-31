@@ -13,7 +13,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"go.yaml.in/yaml/v3"
 	"golang.org/x/text/cases"
 )
 
@@ -67,22 +66,6 @@ func readText(path string) (string, error) {
 	return strings.ReplaceAll(string(b), "\r\n", "\n"), nil
 }
 
-// PyYAML resolves plain YAML 1.1 booleans. Quoted and explicitly tagged
-// strings must stay strings, including in the approval list.
-func matchPythonBooleans(node *yaml.Node) {
-	if node.Kind == yaml.ScalarNode && node.Style == 0 && node.Tag == "!!str" {
-		switch node.Value {
-		case "yes", "Yes", "YES", "on", "On", "ON":
-			node.Tag, node.Value = "!!bool", "true"
-		case "no", "No", "NO", "off", "Off", "OFF":
-			node.Tag, node.Value = "!!bool", "false"
-		}
-	}
-	for _, child := range node.Content {
-		matchPythonBooleans(child)
-	}
-}
-
 func frontMatter(path string) (map[string]any, string, error) {
 	text, err := readText(path)
 	if err != nil {
@@ -100,21 +83,12 @@ func frontMatterText(text string) (map[string]any, string, error) {
 		if strings.TrimRight(lines[i], " \t") != "---" {
 			continue
 		}
-		var data map[string]any
-		var document yaml.Node
-		err := yaml.Unmarshal([]byte(strings.Join(lines[1:i], "\n")), &document)
-		if err == nil {
-			matchPythonBooleans(&document)
-			err = document.Decode(&data)
-		}
+		data, err := decodeYAMLMapping(strings.Join(lines[1:i], "\n"))
 		if err != nil {
-			if strings.Contains(err.Error(), "already defined") {
-				return nil, "", errors.New("front-matter содержит повтор ключа YAML")
-			}
-			return nil, "", errors.New("front-matter не разбирается как YAML")
+			return nil, "", err
 		}
 		if data == nil {
-			return nil, "", errors.New("front-matter должен быть словарём")
+			return nil, "", errYAMLNotMap
 		}
 		return data, strings.Join(lines[i+1:], "\n"), nil
 	}

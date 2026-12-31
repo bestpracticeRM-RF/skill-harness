@@ -1018,6 +1018,95 @@ class DiffGitTests(unittest.TestCase):
         self.assertEqual(len(set(changed)), 3)
         self.assertNotIn("\ufffd", proc.stdout.replace(fffd_expected, ""))
 
+    def test_f4_yaml_types_tags_and_merge(self):
+        invalid_cases = [
+            ("octal-0o2",
+             lambda text: text.replace("version: 1", "version: 0o2", 1)),
+            ("sexagesimal-description",
+             lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                 'description: "Проверка demo"', "description: 12:30", 1)),
+            ("binary-name",
+             lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                 "name: demo", "name: !!binary ZGVtbw==", 1)),
+            ("null-key",
+             lambda text: text.replace("version: 1", "version: 2", 1).replace(
+                 "effects: none", "effects: none\nnull: 1", 1)),
+            ("merge-version",
+             lambda text: text.replace(
+                 "version: 1", "version: 1\n<<: {version: 2}", 1)),
+        ]
+        valid_text = fx.make_skill("demo", version=1)
+        for name, mutate in invalid_cases:
+            bad_text = mutate(valid_text)
+            self.assertNotEqual(bad_text, valid_text, name)
+            for direction in ("head-invalid", "base-invalid"):
+                with self.subTest(case=name, direction=direction):
+                    repo = self.fresh_repo()
+                    if direction == "head-invalid":
+                        fx.write_skill(repo, "demo", valid_text)
+                        fx.write_skill(repo, "other", version=1)
+                        base = repo.commit("base")
+                        fx.write_skill(repo, "demo", bad_text)
+                        fx.write_skill(repo, "other", version=2, description="Новое")
+                        head = repo.commit("head")
+                        side, base_version, head_version = "head", 1, None
+                    else:
+                        fx.write_skill(repo, "demo", bad_text)
+                        fx.write_skill(repo, "other", version=1)
+                        base = repo.commit("base")
+                        fx.write_skill(repo, "demo", valid_text)
+                        fx.write_skill(repo, "other", version=2, description="Новое")
+                        head = repo.commit("head")
+                        side, base_version, head_version = "base", None, 1
+                    proc, payload = self.diff_json(repo, base, head, code=1)
+                    self.assertEqual([s["name"] for s in payload["skills"]],
+                                     ["demo", "other"])
+                    demo = by_name(payload)["demo"]
+                    self.assertEqual(demo["status"], "invalid")
+                    self.assertEqual(demo["base_version"], base_version)
+                    self.assertEqual(demo["head_version"], head_version)
+                    self.assertEqual(findings(demo), [
+                        ("ERROR", "INVALID_CONTRACT", None, side, 1),
+                    ])
+                    other = by_name(payload)["other"]
+                    self.assertEqual(other["status"], "modified")
+                    self.assertEqual(other["changed_fields"], ["description", "version"])
+                    self.assertEqual(findings(other), [])
+                    self.assertEqual(payload["summary"], {
+                        "added": 0, "removed": 0, "modified": 1, "invalid": 1,
+                        "errors": 1, "reviews": 0,
+                    })
+
+        positive_cases = [
+            ("quoted-12:30", lambda text: text.replace(
+                "version: 1", "version: 2", 1).replace(
+                'description: "Проверка demo"', 'description: "12:30"', 1)),
+            ("tag-str-12:30", lambda text: text.replace(
+                "version: 1", "version: 2", 1).replace(
+                'description: "Проверка demo"', "description: !!str 12:30", 1)),
+            ("normal-bump", lambda text: text.replace(
+                "version: 1", "version: 2", 1).replace(
+                'description: "Проверка demo"', 'description: "Другое"', 1)),
+            ("tag-str-name", lambda text: text.replace(
+                "version: 1", "version: 2", 1).replace(
+                "name: demo", "name: !!str demo", 1).replace(
+                'description: "Проверка demo"', 'description: "Другое"', 1)),
+        ]
+        for name, mutate in positive_cases:
+            with self.subTest(case=name):
+                repo = self.fresh_repo()
+                fx.write_skill(repo, "demo", version=1)
+                base = repo.commit("base")
+                fx.write_skill(repo, "demo", mutate(valid_text))
+                head = repo.commit("head")
+                proc, payload = self.diff_json(repo, base, head, code=0)
+                demo = by_name(payload)["demo"]
+                self.assertEqual(demo["status"], "modified")
+                self.assertEqual(demo["base_version"], 1)
+                self.assertEqual(demo["head_version"], 2)
+                self.assertEqual(demo["changed_fields"], ["description", "version"])
+                self.assertEqual(findings(demo), [])
+
     def assert_no_raw_controls(self, output):
         data = output.encode("utf-8")
         for sequence in (b"\xc2\x85", b"\xc2\x9b", b"\x1b", b"\x7f", b"\t"):

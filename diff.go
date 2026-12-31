@@ -143,13 +143,42 @@ func normalizeSkillsDir(raw string) (string, error) {
 	return strings.Join(clean, "/"), nil
 }
 
+var gitRepoEnvOverrides = []string{
+	"GIT_DIR",
+	"GIT_WORK_TREE",
+	"GIT_COMMON_DIR",
+	"GIT_INDEX_FILE",
+	"GIT_OBJECT_DIRECTORY",
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"GIT_NAMESPACE",
+	"GIT_SHALLOW_FILE",
+	"GIT_GRAFT_FILE",
+	"GIT_REPLACE_REF_BASE",
+	"GIT_NO_REPLACE_OBJECTS",
+	"GIT_LITERAL_PATHSPECS",
+}
+
+func gitEnvironment() []string {
+	base := os.Environ()
+	env := make([]string, 0, len(base)+5)
+	for _, item := range base {
+		key, _, _ := strings.Cut(item, "=")
+		if slices.Contains(gitRepoEnvOverrides, key) {
+			continue
+		}
+		env = append(env, item)
+	}
+	return env
+}
+
 func gitCommandLine(gitPath, root string, args []string, input []byte, literal bool) ([]byte, error) {
 	cmd := exec.Command(gitPath, append([]string{"-C", root}, args...)...)
-	env := append(os.Environ(),
+	env := append(gitEnvironment(),
 		"GIT_NO_LAZY_FETCH=1",
 		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_PAGER=cat",
+		"GIT_NO_REPLACE_OBJECTS=1",
 	)
 	if literal {
 		env = append(env, "GIT_LITERAL_PATHSPECS=1")

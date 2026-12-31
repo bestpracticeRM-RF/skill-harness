@@ -90,6 +90,7 @@ class DiffArgumentsTests(unittest.TestCase):
         self.assert_code2(proc)
 
 
+
 class DiffGitTests(unittest.TestCase):
     def setUp(self):
         if not fx.HAVE_GIT:
@@ -838,6 +839,185 @@ class DiffGitTests(unittest.TestCase):
         self.assertEqual(skills["synthetic-skill-100"]["changed_fields"],
                          ["triggers", "version"])
         self.assertEqual(len(skills), 3)
+
+    def test_f1_explicit_root_ignores_git_repository_env(self):
+        repo_a = self.fresh_repo("A with space")
+        fx.write_skill(repo_a, "demo", version=1, forbidden=("A", "B"))
+        base_a = repo_a.commit("base A")
+        fx.write_skill(repo_a, "demo", version=1, forbidden=("A",))
+        head_a = repo_a.commit("head A")
+
+        repo_b = self.fresh_repo("B")
+        repo_b.write("README.md", "B\n")
+        repo_b.commit("base B")
+        repo_b.commit("head B", allow_empty=True)
+        git_dir = repo_b.root / ".git"
+
+        clean_json = run_diff(repo_a.root, ["--base", base_a, "--head", head_a, "--json"])
+        clean_text = run_diff(repo_a.root, ["--base", base_a, "--head", head_a])
+        self.assertEqual(clean_json.returncode, 1, clean_json.stdout + clean_json.stderr)
+        clean_payload = json.loads(clean_json.stdout)
+        self.assertEqual([s["name"] for s in clean_payload["skills"]], ["demo"])
+        self.assertEqual(findings(clean_payload["skills"][0]), [
+            ("ERROR", "FORBIDDEN_REMOVED", "forbidden", None, 1),
+            ("ERROR", "VERSION_NOT_BUMPED", "version", None, 1),
+        ])
+
+        variants = [
+            {"GIT_DIR": str(git_dir)},
+            {"GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(repo_b.root)},
+            {
+                "GIT_COMMON_DIR": str(git_dir),
+                "GIT_INDEX_FILE": str(git_dir / "index"),
+                "GIT_OBJECT_DIRECTORY": str(git_dir / "objects"),
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(git_dir / "objects"),
+            },
+        ]
+        for extra_env in variants:
+            with self.subTest(env=sorted(extra_env)):
+                env = os.environ.copy()
+                env.update(extra_env)
+                proc_json = run_diff(
+                    repo_a.root, ["--base", "HEAD~1", "--head", "HEAD", "--json"], env=env
+                )
+                self.assertEqual(proc_json.returncode, 1, proc_json.stdout + proc_json.stderr)
+                self.assertEqual(json.loads(proc_json.stdout), clean_payload)
+                self.assertEqual(proc_json.stdout, clean_json.stdout)
+                proc_text = run_diff(repo_a.root, ["--base", "HEAD~1", "--head", "HEAD"], env=env)
+                self.assertEqual(proc_text.returncode, 1, proc_text.stdout + proc_text.stderr)
+                self.assertEqual(proc_text.stdout, clean_text.stdout)
+
+        outside = self.tmp_path / "outside"
+        outside.mkdir()
+        env = os.environ.copy()
+        env["GIT_DIR"] = str(git_dir)
+        env["GIT_WORK_TREE"] = str(repo_b.root)
+        proc = run_diff(outside, ["--base", "HEAD", "--head", "HEAD", "--json"], env=env)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("ERROR:", proc.stderr)
+
+    def test_f2_replace_refs_are_ignored(self):
+        repo = self.repo
+        fx.write_skill(repo, "demo", version=1, forbidden=("A", "B"))
+        base = repo.commit("base")
+        fx.write_skill(repo, "demo", version=1, forbidden=("A",))
+        head = repo.commit("head")
+        control_json = run_diff(repo.root, ["--base", base, "--head", head, "--json"])
+        control_text = run_diff(repo.root, ["--base", base, "--head", head])
+        self.assertEqual(control_json.returncode, 1, control_json.stdout + control_json.stderr)
+        self.assertEqual(control_text.returncode, 1, control_text.stdout + control_text.stderr)
+
+        fx.run_git(repo.root, "replace", head, base)
+        replace_before = fx.run_git(repo.root, "for-each-ref", "refs/replace").stdout
+        list_before = fx.run_git(repo.root, "replace", "-l").stdout
+        self.assertTrue(replace_before)
+        for extra_env in ({}, {"GIT_NO_REPLACE_OBJECTS": "0"}):
+            with self.subTest(env=extra_env):
+                env = os.environ.copy()
+                env.update(extra_env)
+                proc_json = run_diff(
+                    repo.root, ["--base", base, "--head", head, "--json"], env=env
+                )
+                self.assertEqual(proc_json.returncode, control_json.returncode,
+                                 proc_json.stdout + proc_json.stderr)
+                self.assertEqual(json.loads(proc_json.stdout), json.loads(control_json.stdout))
+                self.assertEqual(proc_json.stdout, control_json.stdout)
+                proc_text = run_diff(repo.root, ["--base", base, "--head", head], env=env)
+                self.assertEqual(proc_text.returncode, control_text.returncode)
+                self.assertEqual(proc_text.stdout, control_text.stdout)
+        self.assertEqual(fx.run_git(repo.root, "for-each-ref", "refs/replace").stdout,
+                         replace_before)
+        self.assertEqual(fx.run_git(repo.root, "replace", "-l").stdout, list_before)
+
+    def test_f3_invalid_utf8_paths(self):
+        if os.name != "posix":
+            self.skipTest("Файловая система без байтовых имён: сценарий F3 пропущен")
+        repo = self.fresh_repo()
+        fx.write_skill(repo, "demo", version=1)
+        first = b"skills/demo/assets/a-\xfe"
+        second = b"skills/demo/assets/a-\xff"
+        try:
+            repo.write_raw(first, b"one")
+            repo.write_raw(second, b"two")
+        except OSError as exc:
+            self.skipTest(f"Файловая система не поддерживает байтовые имена: {exc}")
+        base = repo.commit("base")
+        repo.write_raw(first, b"changed")
+        head = repo.commit("change first")
+        proc, payload = self.diff_json(repo, base, head, code=1)
+        skill = by_name(payload)["demo"]
+        expected_first = "assets/a-" + "\\xfe"
+        expected_second = "assets/a-" + "\\xff"
+        self.assertEqual(skill["changed_files"], [expected_first])
+        self.assertEqual(findings(skill), [
+            ("ERROR", "VERSION_NOT_BUMPED", "version", None, 1),
+        ])
+        self.assertNotIn("\ufffd", proc.stdout)
+        text = run_diff(repo.root, ["--base", base, "--head", head])
+        self.assertEqual(text.returncode, 1)
+        self.assertIn(expected_first, text.stdout)
+        self.assertNotIn(expected_second, text.stdout)
+        self.assertNotIn("\ufffd", text.stdout)
+
+        repo.write_raw(second, b"changed too")
+        head_both = repo.commit("change both")
+        proc, payload = self.diff_json(repo, base, head_both, code=1)
+        self.assertEqual(by_name(payload)["demo"]["changed_files"],
+                         [expected_first, expected_second])
+
+        repo_rename = self.fresh_repo()
+        fx.write_skill(repo_rename, "demo", version=1)
+        old = b"skills/demo/assets/old-\xfe"
+        new = b"skills/demo/assets/new-\xff"
+        repo_rename.write_raw(old, b"content")
+        base_rename = repo_rename.commit("base")
+        repo_rename.remove_raw(old)
+        repo_rename.write_raw(new, b"content")
+        head_rename = repo_rename.commit("rename")
+        proc, payload = self.diff_json(repo_rename, base_rename, head_rename, code=1)
+        self.assertEqual(by_name(payload)["demo"]["changed_files"], [
+            "assets/new-" + "\\xff",
+            "assets/old-" + "\\xfe",
+        ])
+
+        repo_cyr = self.fresh_repo()
+        fx.write_skill(repo_cyr, "demo", version=1)
+        cyr = "assets/файл-1.txt"
+        repo_cyr.write(f"skills/demo/{cyr}", b"old")
+        base_cyr = repo_cyr.commit("base")
+        repo_cyr.write(f"skills/demo/{cyr}", b"new")
+        fx.write_skill(repo_cyr, "demo", version=2)
+        head_cyr = repo_cyr.commit("cyrillic")
+        proc, payload = self.diff_json(repo_cyr, base_cyr, head_cyr, code=0)
+        self.assertEqual(by_name(payload)["demo"]["changed_files"], [cyr])
+        text = run_diff(repo_cyr.root, ["--base", base_cyr, "--head", head_cyr])
+        self.assertEqual(text.returncode, 0)
+        self.assertIn(cyr, text.stdout)
+
+        repo_mix = self.fresh_repo()
+        fx.write_skill(repo_mix, "demo", version=1)
+        raw_invalid = b"skills/demo/assets/x-\xfe"
+        raw_literal = "skills/demo/assets/x-\\xfe"
+        raw_fffd = "skills/demo/assets/x-\ufffd"
+        repo_mix.write_raw(raw_invalid, b"a")
+        repo_mix.write(raw_literal, b"b")
+        repo_mix.write(raw_fffd, b"c")
+        base_mix = repo_mix.commit("base")
+        repo_mix.write_raw(raw_invalid, b"a2")
+        repo_mix.write(raw_literal, b"b2")
+        repo_mix.write(raw_fffd, b"c2")
+        fx.write_skill(repo_mix, "demo", version=2)
+        head_mix = repo_mix.commit("mixed")
+        proc, payload = self.diff_json(repo_mix, base_mix, head_mix, code=0)
+        changed = by_name(payload)["demo"]["changed_files"]
+        literal_expected = "assets/x-" + "\\\\" + "xfe"
+        fffd_expected = "assets/x-\ufffd"
+        invalid_expected = "assets/x-" + "\\xfe"
+        self.assertEqual(changed, [literal_expected, fffd_expected, invalid_expected])
+        self.assertEqual(len(set(changed)), 3)
+        self.assertNotIn("\ufffd", proc.stdout.replace(fffd_expected, ""))
+
 
 
 if __name__ == "__main__":

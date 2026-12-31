@@ -36,7 +36,22 @@ GIT_ENV = {
     "GIT_OPTIONAL_LOCKS": "0",
     "GIT_TERMINAL_PROMPT": "0",
     "GIT_PAGER": "cat",
+    "GIT_NO_REPLACE_OBJECTS": "1",
 }
+GIT_ENV_OVERRIDES = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_LITERAL_PATHSPECS",
+)
 
 
 class DiffError(Exception):
@@ -138,6 +153,8 @@ def normalize_skills_dir(raw):
 
 def git(root, args, *, input_bytes=None, literal=False):
     env = os.environ.copy()
+    for key in GIT_ENV_OVERRIDES:
+        env.pop(key, None)
     env.update(GIT_ENV)
     if literal:
         env["GIT_LITERAL_PATHSPECS"] = "1"

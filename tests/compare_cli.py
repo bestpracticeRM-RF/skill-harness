@@ -1,6 +1,7 @@
 """Compare both implementations on local fixtures; no real journal or model calls."""
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 import shutil
@@ -243,6 +244,61 @@ class Compatibility(unittest.TestCase):
                          ["synthetic-skill-001", "synthetic-skill-050", "synthetic-skill-100"])
         py, go = self.diff_both(repo, "--base", base, "--head", head, expected=1)
         self.assertEqual(py.stdout, go.stdout)
+
+    def test_diff_git_isolation_and_replace_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: проверка изоляции Git пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo_a = fx.GitRepo(Path(tmp.name) / "A")
+        fx.write_skill(repo_a, "demo", version=1, forbidden=("A", "B"))
+        base_a = repo_a.commit("base")
+        fx.write_skill(repo_a, "demo", version=1, forbidden=("A",))
+        head_a = repo_a.commit("head")
+        repo_b = fx.GitRepo(Path(tmp.name) / "B")
+        repo_b.write("README.md", "B\n")
+        repo_b.commit("base")
+        repo_b.commit("head", allow_empty=True)
+        clean = self.diff_both(repo_a, "--base", base_a, "--head", head_a, "--json", expected=1)
+        self.assertEqual(json.loads(clean[0].stdout), json.loads(clean[1].stdout))
+        env = os.environ.copy()
+        env["GIT_DIR"] = str(repo_b.root / ".git")
+        env["GIT_WORK_TREE"] = str(repo_b.root)
+        isolated = self.diff_both(
+            repo_a, "--base", "HEAD~1", "--head", "HEAD", "--json", expected=1, env=env
+        )
+        self.assertEqual(json.loads(isolated[0].stdout), json.loads(isolated[1].stdout))
+        self.assertEqual(json.loads(isolated[1].stdout), json.loads(clean[1].stdout))
+        text_clean = self.diff_both(repo_a, "--base", base_a, "--head", head_a, expected=1)
+        text_iso = self.diff_both(
+            repo_a, "--base", "HEAD~1", "--head", "HEAD", expected=1, env=env
+        )
+        self.assertEqual(text_iso[0].stdout, text_iso[1].stdout)
+        self.assertEqual(text_iso[1].stdout, text_clean[1].stdout)
+
+        repo_c = fx.GitRepo(Path(tmp.name) / "C")
+        fx.write_skill(repo_c, "demo", version=1, forbidden=("A", "B"))
+        base_c = repo_c.commit("base")
+        fx.write_skill(repo_c, "demo", version=1, forbidden=("A",))
+        head_c = repo_c.commit("head")
+        control_json = self.diff_both(
+            repo_c, "--base", base_c, "--head", head_c, "--json", expected=1
+        )
+        fx.run_git(repo_c.root, "replace", head_c, base_c)
+        env = os.environ.copy()
+        env["GIT_NO_REPLACE_OBJECTS"] = "0"
+        replaced = self.diff_both(
+            repo_c, "--base", base_c, "--head", head_c, "--json", expected=1, env=env
+        )
+        self.assertEqual(json.loads(replaced[0].stdout), json.loads(replaced[1].stdout))
+        self.assertEqual(json.loads(replaced[1].stdout), json.loads(control_json[1].stdout))
+        control_text = self.diff_both(repo_c, "--base", base_c, "--head", head_c, expected=1)
+        replaced_text = self.diff_both(
+            repo_c, "--base", base_c, "--head", head_c, expected=1, env=env
+        )
+        self.assertEqual(replaced_text[0].stdout, replaced_text[1].stdout)
+        self.assertEqual(replaced_text[1].stdout, control_text[1].stdout)
+
 
 
 if __name__ == "__main__":

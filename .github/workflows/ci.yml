@@ -18,28 +18,26 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install -r requirements.txt
-      - run: python tools/check.py
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: make setup-python
+      - run: make python-check
 
   go:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: actions/setup-python@v5
+          cache: true
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: python -m pip install -r requirements.txt
-      - run: go mod download
-      - run: go mod verify
-      - run: go vet ./...
-      - run: go test ./...
-      - run: go build -o bin/skill-harness .
-      - run: ./bin/skill-harness check --root .
-      - run: python tests/compare_cli.py ./bin/skill-harness
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: make ci-go

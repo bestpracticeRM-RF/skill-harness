@@ -23,11 +23,12 @@
 | `main.go` | точка входа Go CLI, разбор команд и флагов |
 | `validate.go`, `regress.go`, `yaml_compat.go` | валидация контрактов, ссылок, регрессий, полей выбора и PyYAML-совместимый разбор front-matter |
 | `diff.go`, `diff_report.go` | чтение снимков Git, правила `diff`, текст и JSON отчёта |
+| `match.go` | локальный поиск кандидатов `match`, разбор аргументов match и отчёты |
 | `similarity.go` | словарная эвристика похожих триггеров |
 | `check.go` | строгая проверка и запуск unittest через Python |
 | `journal.go`, `report.go`, `sensitive.go` | журнал прогонов, отчёты и фильтр чувствительных данных |
-| `tools/` | эталонная реализация CLI на Python, включая `diff_skills.py`, общий словарь `trigger_terms.txt` и вспомогательные скрипты |
-| `tests/` | общий набор unittest для Go и Python, `compare_cli.py`, `version_corpus.py`, `regress_fixtures.py`, `diff_fixture.py` и масштабные `scale_fixture.py` / `scale_cli.py` |
+| `tools/` | эталонная реализация CLI на Python, включая `diff_skills.py` и `match_skills.py`, общий словарь `trigger_terms.txt` и вспомогательные скрипты |
+| `tests/` | общий набор unittest для Go и Python, `compare_cli.py`, `version_corpus.py`, `test_match_skills.py`, `regress_fixtures.py`, `diff_fixture.py` и масштабные `scale_fixture.py` / `scale_cli.py` |
 | `skills/` | скиллы с `SKILL.md`, ресурсами и скриптами |
 | `kit/` | методические материалы: автору, ревьюеру, регрессии и пересмотр |
 | `docs/` | контракт, замысел, пробелы и правила роутинга |
@@ -172,7 +173,7 @@ python tests/scale_cli.py benchmark --go-binary .\bin\skill-harness.exe
 Совместимость проверяется так:
 
 - общий набор unittest в `tests/` запускается против Go-бинарника (`./bin/skill-harness check`) и против Python-скриптов (`python tools/check.py`);
-- `tests/compare_cli.py` запускает семь команд (`validate`, `conflicts`, `check`, `diff`, `log`, `report`, `brief`) в одинаковых временных каталогах и сравнивает коды возврата и вывод; для `diff` создаются временные Git-репозитории;
+- `tests/compare_cli.py` запускает восемь команд (`validate`, `conflicts`, `check`, `diff`, `match`, `log`, `report`, `brief`) в одинаковых временных каталогах и сравнивает коды возврата и вывод; для `diff` создаются временные Git-репозитории, для `match` сравниваются JSON, текст и диагностика;
 - `make compare` использует Go-бинарник и Python-эталон; `make ci` включает эту проверку;
 - `tests/scale_cli.py` выполняет сценарии S01–S12 на синтетических коллекциях для обеих реализаций и сравнивает коды возврата, ошибки, JSON-отчёты, `brief` и `REVIEW`.
 
@@ -216,6 +217,7 @@ python tests/scale_cli.py benchmark --go-binary .\bin\skill-harness.exe
 - Проверки Makefile лежат в `tests/test_makefile.py`: статическая сверка целей workflow доступна всегда; `help`/`clean` требуют только `make`; интеграционные тесты сборки (`BIN`, пересборка, симлинки) выполняются в Go CLI check и пропускаются, если запущен Python-эталон или недоступны `make`/`go`. Цели `make go-check`, `make check`, `make ci` и `make ci-go` выставляют `SKILL_HARNESS_REQUIRE_MAKE=1`: в них отсутствие `make` или `go` — ошибка, а не пропуск. Вложенные тестовые `make` изолированы от переменных родительского Make (`BIN`, `VENV`, `MAKEFLAGS` и связанных), поэтому не перезаписывают проверяемый бинарник.
 - Для новых правил добавляйте как положительные, так и отрицательные случаи и проверку кодов возврата.
 - Тесты `diff` лежат в `tests/test_diff_skills.py`, временные репозитории создаёт `tests/diff_fixture.py`. Они не зависят от `.git` рабочей копии и работают из архива исходников: каждый случай делает локальный `git init` с локальной идентичностью и не меняет глобальный Git config. Если Git недоступен, интеграционные проверки помечаются пропуском, а ошибка `2` самой команды проверяется отдельно. Сценарий D12 использует `tests/scale_fixture.py` в пустом временном каталоге до `git init`. В CI с Git эти проверки обязательны.
+- Тесты `match` M01–M17 лежат в `tests/test_match_skills.py` и запускаются общим discovery (`make test`, `make check`, `make ci`) для Go и Python. Для точечного запуска: `.venv/bin/python -m unittest discover -s tests -p "test_match_skills.py"`; сравнение Go/Python и масштабные пары на 100 скиллах входят в `tests/compare_cli.py` и `make compare`. M17 использует `tests/scale_fixture.py` без Git и печатает фактическое время; жёсткого лимита времени в CI нет.
 
 Основная локальная проверка — `make check`: она включает Go- и Python-тесты, Go CLI check и сравнение реализаций. Для точечной отладки доступны отдельные цели `make test`, `make go-test`, `make python-check`, `make compare`. В CI те же действия выполняются через цели Makefile.
 
@@ -359,3 +361,9 @@ python tests/compare_cli.py ./bin/skill-harness
 Корпус входит в `make compare` и `make ci`. Для повторения в чистом архиве без `.git` распакуй `git archive HEAD` во временный каталог, собери `go build -o bin/skill-harness .` и запусти `python tests/compare_cli.py ./bin/skill-harness`; тест выводит число уникальных случаев, пакетов и затраченное время.
 
 В 0.4.0 вне `diff`: индекс и незакоммиченные файлы, сравнение каталогов с диска, автоматические исправления, разрешения через флаг, распознавание переименований и проверка истории PR в Actions. Не встраивай `diff` в `check`: команда запускается явно.
+
+## 17. Поиск скиллов `match`
+
+`match.go` и `tools/match_skills.py` реализуют одну модель кандидатов по формуле из [docs/contracts.md](docs/contracts.md#поиск-подходящих-скиллов-match): нормализация пробелов и регистра, окружения `prod`/`dev`/`staging`, точный триггер 100, `min(99, similarity)` для похожих фраз, `D = floor(80 × similarity / 100)` для описания, `P = max(T, D)`, исключения `N = 100` или `N ≥ 75 и N ≥ P`, порог `P ≥ 60`, статус по полному списку до `--top`. Go и Python переиспользуют существующие `features`, `similarity` и общий словарь; новые зависимости, модели, сеть и запись запроса не используются. Python-эталон без PyYAML возвращает код `2` с пустым stdout и одной строкой в stderr.
+
+Структурные проверки находятся в `tests/test_match_skills.py`: M01–M14 задают ожидаемые баллы и находки явно, M15–M16 проверяют CLI, ввод, ошибки, симлинки, `effects: external` без исполнения checks и отсутствие журнала, M17 — 100 синтетических скиллов. `tests/compare_cli.py` дополнительно сравнивает Go и Python на JSON, тексте, кодах и диагностике, включая пары запросов M17. Запуск: `make ci` или `make compare`; точечно — `.venv/bin/python -m unittest discover -s tests -p "test_match_skills.py"`.

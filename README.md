@@ -13,7 +13,7 @@ go build -o bin/skill-harness .
 ./bin/skill-harness report --journal runs/runs.sample.jsonl
 ```
 
-В Windows укажи при сборке `-o bin/skill-harness.exe`. Для команд `log`, `report`, `brief` и `conflicts` достаточно бинарника и файлов проекта. Для `diff` нужен установленный Git; Python-эталон `tools/diff_skills.py` также требует PyYAML. Корень задаётся флагом `--root`, затем переменной `SKILL_HARNESS_ROOT`, по умолчанию используется текущий каталог. Относительные пути в `--skills-dir`, `--regress` и `--journal` отсчитываются от этого корня.
+В Windows укажи при сборке `-o bin/skill-harness.exe`. Для команд `log`, `report`, `brief`, `conflicts` и `match` достаточно бинарника и файлов проекта. Для `diff` нужен установленный Git; Python-эталон `tools/diff_skills.py` также требует PyYAML, а `tools/match_skills.py` требует PyYAML. Корень задаётся флагом `--root`, затем переменной `SKILL_HARNESS_ROOT`, по умолчанию используется текущий каталог. Относительные пути в `--skills-dir`, `--regress` и `--journal` отсчитываются от этого корня.
 
 Для разработки в Linux и WSL есть [Makefile](Makefile): `make setup`, `make build`, `make check`. Руководство разработчика, описание целей и команды для Windows без GNU Make — в [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -68,6 +68,22 @@ REVIEW skills: похожие триггеры (75%) — container-logs «выв
 
 Сверь `description`, `triggers` и `not_for` обоих скиллов. Если один запрос действительно подходит обоим, уточни границы и добавь контрпример. Запросы с разными целями можно оставить как есть. [Правила сравнения и ограничения](docs/contracts.md#похожие-триггеры) помогают разобрать ложные срабатывания.
 
+## Поиск скиллов по запросу
+
+Команда `match` читает локальные контракты и показывает короткий список кандидатов с баллом и причиной. Она ничего не запускает и не принимает решение за человека или агента; даже балл 100% не является разрешением на выполнение скилла.
+
+```bash
+./bin/skill-harness match "проверь тег образа в рендере"
+./bin/skill-harness match --json --top 3 "check image tag render"
+./bin/skill-harness match "проверь тег образа" --json
+printf '%s\n' 'show pod logs' | ./bin/skill-harness match --json -
+python tools/match_skills.py --root . --skills-dir skills --top 1 "show pod logs"
+```
+
+Запрос — один позиционный аргумент до 4096 кодовых точек; `-` читает stdin до EOF (не более 16384 байт). Флаги `--root`, `--skills-dir`, `--top` (1–100, по умолчанию 3), `--json` работают до и после запроса; `--` завершает разбор флагов перед фразой с начальным дефисом. Для чувствительных запросов используйте `-`, чтобы текст не попал в аргументы процесса и историю shell: команда не пишет запрос в журнал, кэш или файлы и не выводит его в результате и диагностике.
+
+Коды возврата: `0` — поиск выполнен, включая `no_match` и `ambiguous`; `1` — повреждённая коллекция (некорректный контракт, симлинк, нет `SKILL.md`, неверный UTF-8); `2` — ошибка аргументов, ввода, отсутствующий, пустой или недоступный каталог, ошибка ввода-вывода или отсутствие PyYAML в Python. Для кодов `1` и `2` stdout пуст, а в stderr одна строка `ERROR: ...` без traceback и содержимого файлов. Правила баллов, пороги, окружения, `not_for`, статусы и JSON — в [docs/contracts.md](docs/contracts.md#поиск-подходящих-скиллов-match).
+
 ## Сравнение ревизий скиллов
 
 Команда `diff` показывает, что изменилось в контрактах, телах и ресурсах скиллов между двумя коммитами Git. Она запускается явно и не входит в `check`.
@@ -92,7 +108,7 @@ python tools/diff_skills.py --root . --base main --head HEAD --json
 
 ## Проверка реализации CLI
 
-Python-версия в [tools/](tools/) служит эталоном. Набор тестов общий. Команда `check` запускает его для Go, а `python tools/check.py` для Python. Отдельная проверка сравнивает работу семи команд на одинаковых входных данных во временных каталогах.
+Python-версия в [tools/](tools/) служит эталоном. Набор тестов общий. Команда `check` запускает его для Go, а `python tools/check.py` для Python. Отдельная проверка сравнивает работу восьми команд на одинаковых входных данных во временных каталогах.
 
 ```bash
 go test ./...
@@ -107,6 +123,7 @@ python tests/compare_cli.py ./bin/skill-harness
 | `conflicts` | `tools/conflicts.py` |
 | `check` | `tools/check.py` |
 | `diff` | `tools/diff_skills.py` |
+| `match` | `tools/match_skills.py` |
 | `log` | `tools/log_run.py` |
 | `report` | `tools/runs_report.py` |
 | `brief` | `tools/revise_brief.py` |
@@ -130,7 +147,7 @@ python tests/compare_cli.py ./bin/skill-harness
 | `make validate` | Строгая валидация контрактов |
 | `make conflicts` | Проверить общие и похожие триггеры скиллов |
 | `make check` | Полная локальная приёмка Go и Python реализаций |
-| `make compare` | Сравнить Go CLI с Python-эталоном, включая `diff` |
+| `make compare` | Сравнить Go CLI с Python-эталоном, включая `diff` и `match` |
 | `make test-scale` | Масштабные функциональные проверки S01–S12 на 1/10/50/100 синтетических скиллах |
 | `make benchmark` | Замеры производительности `validate`, `conflicts`, `brief`, `report --json` |
 | `make vet` | Статический анализ Go |

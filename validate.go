@@ -88,6 +88,10 @@ func frontMatter(path string) (map[string]any, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	return frontMatterText(text)
+}
+
+func frontMatterText(text string) (map[string]any, string, error) {
 	lines := strings.Split(text, "\n")
 	if strings.TrimSpace(lines[0]) != "---" {
 		return nil, "", errors.New("файл должен начинаться со строки ---")
@@ -228,6 +232,10 @@ func (p *problems) selection(path string, data map[string]any) skillSelection {
 }
 
 func (p *problems) contract(path string, data map[string]any) skillSelection {
+	return p.contractData(path, filepath.Base(filepath.Dir(path)), data, true)
+}
+
+func (p *problems) contractData(path, dirName string, data map[string]any, checkFiles bool) skillSelection {
 	for _, key := range slices.Sorted(maps.Keys(data)) {
 		if !slices.Contains(required, key) && !slices.Contains(optional, key) {
 			p.err(path, "неизвестное поле контракта: %s", key)
@@ -243,7 +251,7 @@ func (p *problems) contract(path string, data map[string]any) skillSelection {
 		if !validName(name) {
 			p.err(path, "поле name: нужны строчные латинские буквы и цифры, разделённые одиночными дефисами, до 64 символов")
 		}
-		if name != filepath.Base(filepath.Dir(path)) {
+		if name != dirName {
 			p.err(path, "поле name не совпадает с именем каталога")
 		}
 	}
@@ -284,15 +292,17 @@ func (p *problems) contract(path string, data map[string]any) skillSelection {
 	if _, present := data["approval"]; approval && !present {
 		p.err(path, "поле approval: обязательно для внешних эффектов и инструментов с подтверждением")
 	}
-	for _, check := range lists["checks"] {
-		target, ok := localTarget(filepath.Dir(path), check)
-		switch {
-		case !ok:
-			p.err(path, "поле checks: путь выходит за каталог скилла: %s", check)
-		case !regular(target):
-			p.err(path, "поле checks: файл не найден: %s", check)
-		case filepath.Ext(target) == ".py":
-			p.checkSyntax(target)
+	if checkFiles {
+		for _, check := range lists["checks"] {
+			target, ok := localTarget(filepath.Dir(path), check)
+			switch {
+			case !ok:
+				p.err(path, "поле checks: путь выходит за каталог скилла: %s", check)
+			case !regular(target):
+				p.err(path, "поле checks: файл не найден: %s", check)
+			case filepath.Ext(target) == ".py":
+				p.checkSyntax(target)
+			}
 		}
 	}
 	return p.selection(path, data)

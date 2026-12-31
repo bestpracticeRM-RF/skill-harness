@@ -102,11 +102,11 @@ def rel(path):
 
 def parse_front_matter(text):
     """Возвращает (словарь, тело, ошибка или None)."""
-    lines = text.splitlines()
+    lines = text.replace("\r\n", "\n").split("\n")
     if not lines or lines[0].strip() != "---":
         return None, "", "файл должен начинаться со строки ---"
     for index in range(1, len(lines)):
-        if lines[index].rstrip() == "---":
+        if lines[index].rstrip(" \t") == "---":
             raw = "\n".join(lines[1:index])
             body = "\n".join(lines[index + 1:])
             try:
@@ -160,7 +160,7 @@ def local_target(skill_dir, name):
     return target
 
 
-def check_contract(data, skill_dir, problems, shown):
+def check_contract(data, skill_dir, problems, shown, *, check_files=True):
     for key in data:
         if key not in REQUIRED + OPTIONAL:
             problems.error(shown, f"неизвестное поле контракта: {key}")
@@ -229,7 +229,7 @@ def check_contract(data, skill_dir, problems, shown):
     checks = data.get("checks")
     if "checks" in data:
         check_string_list(data, "checks", problems, shown)
-        if not isinstance(checks, list):
+        if not check_files or not isinstance(checks, list):
             return selection
         for item in checks:
             if not isinstance(item, str) or not item.strip():

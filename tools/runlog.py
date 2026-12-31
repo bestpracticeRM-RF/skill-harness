@@ -8,6 +8,8 @@ import os
 import re
 from datetime import datetime
 
+from version_limit import valid_version
+
 VERDICTS = ("ok", "rejected", "needs-data", "aborted")
 RUN_KINDS = ("real", "regression", "consistency")
 FAILURE_CLASSES = ("skill", "selection", "executor", "spec", "environment", "reviewer", "human", "unknown")
@@ -144,7 +146,7 @@ def validate_record(record):
         raise ValueError("поле skill: требуется имя скилла без пути")
 
     version = record.get("version")
-    if type(version) is not int or version < 1:
+    if not valid_version(version):
         raise ValueError("поле version: нужно целое число не меньше 1")
     out["version"] = version
 

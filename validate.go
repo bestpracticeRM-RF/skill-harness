@@ -118,7 +118,7 @@ func (p paths) skillFile(name string) (string, error) {
 	return path, nil
 }
 
-func readVersion(path string) (int, error) {
+func readVersion(path string) (int64, error) {
 	data, _, err := frontMatter(path)
 	if err != nil {
 		return 0, err
@@ -126,8 +126,8 @@ func readVersion(path string) (int, error) {
 	if data["name"] != filepath.Base(filepath.Dir(path)) {
 		return 0, errors.New("поле name не совпадает с каталогом")
 	}
-	v, ok := data["version"].(int)
-	if !ok || v < 1 {
+	v, ok := versionValue(data["version"])
+	if !ok {
 		return 0, errors.New("нужна целочисленная версия от 1")
 	}
 	return v, nil
@@ -241,7 +241,7 @@ func (p *problems) contractData(path, dirName string, data map[string]any, check
 		}
 	}
 	if value, ok := data["version"]; ok {
-		if v, ok := value.(int); !ok || v < 1 {
+		if _, ok := versionValue(value); !ok {
 			p.err(path, "поле version: нужно целое число не меньше 1")
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"math"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -225,7 +226,7 @@ func yamlScalar(node *yaml.Node) (any, error) {
 		}
 		return yamlBinary(decoded), nil
 	case "!!int":
-		return parseYAMLInt(node.Value)
+		return parseExplicitYAMLInt(node.Value)
 	case "!!bool":
 		return parseYAMLBool(node.Value)
 	case "!!float":
@@ -267,11 +268,40 @@ func parseYAMLBool(raw string) (bool, error) {
 	}
 }
 
-func parseYAMLInt(raw string) (int, error) {
+func pyIntDigits(text string, base int) (*big.Int, error) {
+	digits := strings.TrimSpace(text)
+	if digits == "" {
+		return nil, errYAMLParse
+	}
+	sign := big.NewInt(1)
+	if strings.HasPrefix(digits, "+") {
+		digits = digits[1:]
+	} else if strings.HasPrefix(digits, "-") {
+		sign = big.NewInt(-1)
+		digits = digits[1:]
+	}
+	if digits == "" {
+		return nil, errYAMLParse
+	}
+	value, ok := new(big.Int).SetString(digits, base)
+	if !ok {
+		return nil, errYAMLParse
+	}
+	return value.Mul(value, sign), nil
+}
+
+func int64FromBig(value *big.Int) (int64, error) {
+	if !value.IsInt64() {
+		return 0, errYAMLParse
+	}
+	return value.Int64(), nil
+}
+
+func parseYAMLInt(raw string) (int64, error) {
 	value := strings.ReplaceAll(raw, "_", "")
-	sign := int64(1)
+	negative := false
 	if strings.HasPrefix(value, "-") {
-		sign = -1
+		negative = true
 		value = value[1:]
 	} else if strings.HasPrefix(value, "+") {
 		value = value[1:]
@@ -279,39 +309,87 @@ func parseYAMLInt(raw string) (int, error) {
 	if value == "" {
 		return 0, errYAMLParse
 	}
-	var number int64
+	if value == "0" {
+		return 0, nil
+	}
+	var result *big.Int
 	var err error
 	switch {
-	case value == "0":
-		return 0, nil
 	case strings.HasPrefix(value, "0b"):
-		number, err = strconv.ParseInt(value[2:], 2, 64)
+		result, err = pyIntDigits(value[2:], 2)
 	case strings.HasPrefix(value, "0x"):
-		number, err = strconv.ParseInt(value[2:], 16, 64)
+		result, err = pyIntDigits(value[2:], 16)
 	case strings.HasPrefix(value, "0"):
-		number, err = strconv.ParseInt(value, 8, 64)
+		result, err = pyIntDigits(value, 8)
 	case strings.Contains(value, ":"):
-		parts := strings.Split(value, ":")
-		base := int64(1)
-		for index := len(parts) - 1; index >= 0; index-- {
-			part, parseErr := strconv.ParseInt(parts[index], 10, 64)
+		result = big.NewInt(0)
+		for _, part := range strings.Split(value, ":") {
+			number, parseErr := pyIntDigits(part, 10)
 			if parseErr != nil {
 				return 0, errYAMLParse
 			}
-			number += part * base
-			base *= 60
+			result.Mul(result, big.NewInt(60))
+			result.Add(result, number)
 		}
 	default:
-		number, err = strconv.ParseInt(value, 10, 64)
+		result, err = pyIntDigits(value, 10)
 	}
 	if err != nil {
 		return 0, errYAMLParse
 	}
-	number *= sign
-	if int64(int(number)) != number {
+	if negative {
+		result.Neg(result)
+	}
+	return int64FromBig(result)
+}
+
+// parseExplicitYAMLInt follows PyYAML safe_constructor.construct_yaml_int for
+// an explicitly tagged !!int scalar. Unlike implicit plain scalars it lets
+// int() handle surrounding whitespace in its decimal fallback.
+func parseExplicitYAMLInt(raw string) (int64, error) {
+	value := strings.ReplaceAll(raw, "_", "")
+	if value == "" {
 		return 0, errYAMLParse
 	}
-	return int(number), nil
+	negative := value[0] == '-'
+	if value[0] == '+' || value[0] == '-' {
+		value = value[1:]
+	}
+	if value == "" {
+		return 0, errYAMLParse
+	}
+	if value == "0" {
+		return 0, nil
+	}
+	var result *big.Int
+	var err error
+	switch {
+	case strings.HasPrefix(value, "0b"):
+		result, err = pyIntDigits(value[2:], 2)
+	case strings.HasPrefix(value, "0x"):
+		result, err = pyIntDigits(value[2:], 16)
+	case value[0] == '0':
+		result, err = pyIntDigits(value, 8)
+	case strings.Contains(value, ":"):
+		result = big.NewInt(0)
+		for _, part := range strings.Split(value, ":") {
+			number, parseErr := pyIntDigits(part, 10)
+			if parseErr != nil {
+				return 0, errYAMLParse
+			}
+			result.Mul(result, big.NewInt(60))
+			result.Add(result, number)
+		}
+	default:
+		result, err = pyIntDigits(value, 10)
+	}
+	if err != nil {
+		return 0, errYAMLParse
+	}
+	if negative {
+		result.Neg(result)
+	}
+	return int64FromBig(result)
 }
 
 func parseYAMLFloat(raw string) (float64, error) {

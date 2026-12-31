@@ -386,6 +386,16 @@ class Compatibility(unittest.TestCase):
             lambda text: text.replace(
                 'description: "Проверка demo"', "description: !!bool what", 1),
             lambda text: text.replace("version: 1", 'version: !!int ""', 1),
+            lambda text: text.replace("version: 1", "version: 307445734561825860:18", 1),
+            lambda text: text.replace("version: 1", "version: 153722867280912930:08", 1),
+            lambda text: text.replace("version: 1", "version: 9223372036854775808", 1),
+            lambda text: text.replace("version: 1", 'version: " 2 "', 1),
+            lambda text: text.replace("version: 1", 'version: !!str "2"', 1),
+            lambda text: text.replace("version: 1", 'version: !!int "   "', 1),
+            lambda text: text.replace("version: 1", "version: true", 1),
+            lambda text: text.replace("version: 1", "version: 2.0", 1),
+            lambda text: text.replace("version: 1", "version: 0", 1),
+            lambda text: text.replace("version: 1", "version: -1", 1),
         ]
         for index, mutate in enumerate(invalid_cases):
             with self.subTest(case=index):
@@ -409,6 +419,8 @@ class Compatibility(unittest.TestCase):
                 'description: "Проверка demo"', "description: !!str 12:30", 1),
             lambda text: text.replace("version: 1", "version: 2", 1).replace(
                 'allowed_tools:\n  - "read"', "allowed_tools: !!seq [read]", 1).replace(
+                'description: "Проверка demo"', 'description: "Другое"', 1),
+            lambda text: text.replace("version: 1", 'version: !!int " 2 "', 1).replace(
                 'description: "Проверка demo"', 'description: "Другое"', 1),
         ]
         for index, mutate in enumerate(positive_cases):
@@ -446,6 +458,94 @@ class Compatibility(unittest.TestCase):
             repo, "--base", base, "--head", head, expected=1
         )
         self.assertEqual(py_text.stdout, go_text.stdout)
+
+        repo = fx.GitRepo(Path(tmp.name) / "sexagesimal-max")
+        fx.write_skill(repo, "demo", version=maximum - 1)
+        base = repo.commit("base")
+        text = fx.make_skill("demo", version=maximum - 1, description="Новое")
+        text = text.replace(f"version: {maximum - 1}",
+                            "version: 153722867280912930:07", 1)
+        fx.write_skill(repo, "demo", text)
+        head = repo.commit("head")
+        py, go = self.diff_both(
+            repo, "--base", base, "--head", head, "--json", expected=0
+        )
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+        self.assertEqual(json.loads(go.stdout)["skills"][0]["head_version"], maximum)
+        py_text, go_text = self.diff_both(
+            repo, "--base", base, "--head", head, expected=0
+        )
+        self.assertEqual(py_text.stdout, go_text.stdout)
+
+    def test_version_limits_commands_compatibility(self):
+        if not fx.HAVE_GIT:
+            self.skipTest("Git недоступен: проверка команд version пропущена")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        skills = root / "skills"
+        skills.mkdir()
+        (skills / "demo").mkdir()
+        valid_text = fx.make_skill("demo", version=1)
+        invalid_text = valid_text.replace("version: 1", "version: 9223372036854775808", 1)
+        maximum = 9223372036854775807
+        prefixes = {
+            "py": lambda command: [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS[command])],
+            "go": lambda command: [str(self.binary), command],
+        }
+
+        def run(prefix, command, *args):
+            return subprocess.run(
+                [*prefixes[prefix](command), *args],
+                text=True, capture_output=True, timeout=60,
+            )
+
+        (skills / "demo" / "SKILL.md").write_text(invalid_text, encoding="utf-8")
+        results = [
+            run(prefix, "validate", "--no-regress", "--skills-dir", str(skills))
+            for prefix in ("py", "go")
+        ]
+        self.assertEqual([proc.returncode for proc in results], [1, 1])
+
+        for label, prefix in (("py", "py"), ("go", "go")):
+            (skills / "demo" / "SKILL.md").write_text(valid_text, encoding="utf-8")
+            journal = root / f"{label}.jsonl"
+            proc = run(
+                prefix, "log", "--skills-dir", str(skills), "--journal", str(journal),
+                "--skill", "demo", "--request", "x", "--verdict", "ok",
+                "--version", str(maximum),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            row = json.loads(journal.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(row["version"], maximum)
+
+        (skills / "demo" / "SKILL.md").write_text(invalid_text, encoding="utf-8")
+        results = [
+            run(prefix, "brief", "--skill", "demo", "--skills-dir", str(skills),
+                "--regress", str(root / "REGRESS.md"),
+                "--journal", str(root / "brief.jsonl"))
+            for prefix in ("py", "go")
+        ]
+        self.assertEqual([proc.returncode for proc in results], [2, 2])
+        self.assertNotIn("Traceback", results[0].stderr)
+
+        journal = root / "report.jsonl"
+        rows = [
+            {"ts": "2026-01-01T00:00:00Z", "skill": "demo", "version": maximum,
+             "request": "max", "verdict": "ok"},
+            {"ts": "2026-01-01T00:01:00Z", "skill": "demo", "version": maximum + 1,
+             "request": "bad", "verdict": "ok"},
+            {"ts": "2026-01-01T00:02:00Z", "skill": "demo", "version": 1,
+             "request": "one", "verdict": "ok"},
+        ]
+        journal.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+        results = [
+            run(prefix, "report", "--journal", str(journal), "--skills-dir", str(skills),
+                "--json")
+            for prefix in ("py", "go")
+        ]
+        self.assertEqual([proc.returncode for proc in results], [1, 1])
+        self.assertEqual(json.loads(results[0].stdout), json.loads(results[1].stdout))
 
 
 if __name__ == "__main__":

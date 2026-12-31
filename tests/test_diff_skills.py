@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from harness_cli import ROOT, SCRIPTS
+from harness_cli import ROOT, SCRIPTS, cli
 import diff_fixture as fx
 import scale_fixture
 
@@ -173,6 +173,180 @@ class DiffArgumentsTests(unittest.TestCase):
                 self.assertEqual(proc.stderr, "")
                 self.assertNotIn("Traceback", proc.stdout + proc.stderr)
         self.assertFalse((self.dir / "journal.jsonl").exists())
+
+
+class VersionLimitsTests(unittest.TestCase):
+    MAX = 9223372036854775807
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.skills = self.dir / "skills"
+        self.journal = self.dir / "runs.jsonl"
+
+    def write_skill(self, text):
+        skill = self.skills / "demo"
+        skill.mkdir(parents=True, exist_ok=True)
+        (skill / "SKILL.md").write_bytes(text.encode("utf-8"))
+
+    def run_tool(self, command, *args):
+        return subprocess.run(
+            [*cli(command), *args],
+            cwd=self.dir,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+
+    def validate(self):
+        return self.run_tool("validate", "--no-regress", "--skills-dir", str(self.skills))
+
+    def log(self, *extra):
+        return self.run_tool(
+            "log",
+            "--journal", str(self.journal),
+            "--skills-dir", str(self.skills),
+            "--skill", "demo",
+            "--request", "локальная проверка",
+            "--verdict", "ok",
+            *extra,
+        )
+
+    def brief(self):
+        return self.run_tool(
+            "brief",
+            "--skill", "demo",
+            "--skills-dir", str(self.skills),
+            "--regress", str(self.dir / "REGRESS.md"),
+            "--journal", str(self.journal),
+        )
+
+    def test_v3_explicit_int_whitespace_validate_and_log(self):
+        self.write_skill(fx.make_skill("demo", version=1).replace(
+            "version: 1", 'version: !!int " 2 "', 1
+        ))
+        validate = self.validate()
+        self.assertEqual(validate.returncode, 0, validate.stdout + validate.stderr)
+        log = self.log()
+        self.assertEqual(log.returncode, 0, log.stdout + log.stderr)
+        rows = self.journal.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(json.loads(rows[0])["version"], 2)
+
+    def test_negative_versions_validate_log_brief(self):
+        expressions = [
+            '" 2 "',
+            '!!str "2"',
+            '!!int ""',
+            '!!int "   "',
+            "true",
+            "2.0",
+            "0",
+            "-1",
+            "307445734561825860:18",
+            "153722867280912930:08",
+            "9223372036854775808",
+        ]
+        for expression in expressions:
+            with self.subTest(version=expression):
+                text = fx.make_skill("demo", version=1).replace(
+                    "version: 1", f"version: {expression}", 1
+                )
+                self.write_skill(text)
+                validate = self.validate()
+                self.assertEqual(validate.returncode, 1, validate.stdout + validate.stderr)
+                output = validate.stdout + validate.stderr
+                self.assertTrue("поле version" in output or "front-matter" in output, output)
+                self.assertNotIn("Traceback", output)
+
+        representative = [
+            "307445734561825860:18",
+            "153722867280912930:08",
+            "9223372036854775808",
+            '" 2 "',
+            '!!int "   "',
+        ]
+        for expression in representative:
+            with self.subTest(log_brief_version=expression):
+                text = fx.make_skill("demo", version=1).replace(
+                    "version: 1", f"version: {expression}", 1
+                )
+                self.write_skill(text)
+                if self.journal.exists():
+                    self.journal.unlink()
+                log = self.log()
+                self.assertEqual(log.returncode, 2, log.stdout + log.stderr)
+                self.assertNotIn("Traceback", log.stdout + log.stderr)
+                self.assertFalse(self.journal.exists())
+                brief = self.brief()
+                self.assertEqual(brief.returncode, 2, brief.stdout + brief.stderr)
+                self.assertNotIn("Traceback", brief.stdout + brief.stderr)
+
+    def test_v2_log_explicit_version_range_and_journal_preserved(self):
+        self.write_skill(fx.make_skill("demo", version=1))
+        existing = b'{"ts":"2026-01-01T00:00:00Z","skill":"demo","version":1,"request":"old","verdict":"ok"}\n'
+        self.journal.write_bytes(existing)
+        for bad in (str(self.MAX + 1), "0", "-1", "not-a-number"):
+            with self.subTest(version=bad):
+                proc = self.log("--version", bad)
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+                self.assertEqual(self.journal.read_bytes(), existing)
+
+        self.journal.unlink()
+        proc = self.log("--version", str(self.MAX))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        row = json.loads(self.journal.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(row["version"], self.MAX)
+
+        self.journal.unlink()
+        self.write_skill(fx.make_skill("demo", version=self.MAX))
+        proc = self.log()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        row = json.loads(self.journal.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(row["version"], self.MAX)
+
+        existing = b'{"ts":"2026-01-01T00:00:00Z","skill":"demo","version":1,"request":"old","verdict":"ok"}\n'
+        self.journal.write_bytes(existing)
+        self.write_skill(fx.make_skill("demo", version=1).replace(
+            "version: 1", "version: 9223372036854775808", 1
+        ))
+        proc = self.log()
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(self.journal.read_bytes(), existing)
+
+    def test_v2_report_invalid_version_jsonl(self):
+        self.write_skill(fx.make_skill("demo", version=1))
+        valid_max = {
+            "ts": "2026-01-01T00:00:00Z", "skill": "demo",
+            "version": self.MAX, "request": "max", "verdict": "ok",
+        }
+        invalid = {
+            "ts": "2026-01-01T00:01:00Z", "skill": "demo",
+            "version": self.MAX + 1, "request": "bad", "verdict": "ok",
+        }
+        valid_one = {
+            "ts": "2026-01-01T00:02:00Z", "skill": "demo",
+            "version": 1, "request": "one", "verdict": "ok",
+        }
+        lines = [json.dumps(row, ensure_ascii=False) for row in (valid_max, invalid, valid_one)]
+        raw = ("\n".join(lines) + "\n").encode("utf-8")
+        self.journal.write_bytes(raw)
+        proc = self.run_tool(
+            "report", "--journal", str(self.journal), "--skills-dir", str(self.skills),
+            "--json",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["records"], 2)
+        self.assertEqual(len(payload["invalid"]), 1)
+        self.assertEqual(payload["invalid"][0]["line"], 2)
+        self.assertIn("поле version", payload["invalid"][0]["error"])
+        self.assertIn(str(self.MAX), payload["versions"]["demo"])
+        self.assertIn("1", payload["versions"]["demo"])
+        self.assertEqual(self.journal.read_bytes(), raw)
 
 
 class DiffGitTests(unittest.TestCase):
@@ -1371,6 +1545,101 @@ class DiffGitTests(unittest.TestCase):
         self.assertEqual(demo["head_version"], maximum)
         self.assertEqual(demo["changed_fields"], ["description", "version"])
         self.assertEqual(findings(demo), [])
+
+    def test_v1_v2_v3_invalid_versions_diff_both_directions(self):
+        expressions = [
+            "307445734561825860:18",
+            "153722867280912930:08",
+            "9223372036854775808",
+            '" 2 "',
+            '!!str "2"',
+            '!!int ""',
+            '!!int "   "',
+            "true",
+            "2.0",
+            "0",
+            "-1",
+        ]
+        valid_text = fx.make_skill("demo", version=1)
+        for expression in expressions:
+            bad_text = valid_text.replace("version: 1", f"version: {expression}", 1)
+            self.assertNotEqual(bad_text, valid_text)
+            for direction in ("head-invalid", "base-invalid"):
+                with self.subTest(version=expression, direction=direction):
+                    repo = self.fresh_repo()
+                    if direction == "head-invalid":
+                        fx.write_skill(repo, "demo", valid_text)
+                        fx.write_skill(repo, "other", version=1)
+                        base = repo.commit("base")
+                        fx.write_skill(repo, "demo", bad_text)
+                        fx.write_skill(repo, "other", version=2, description="Новое")
+                        head = repo.commit("head")
+                        side, base_version, head_version = "head", 1, None
+                    else:
+                        fx.write_skill(repo, "demo", bad_text)
+                        fx.write_skill(repo, "other", version=1)
+                        base = repo.commit("base")
+                        fx.write_skill(repo, "demo", valid_text)
+                        fx.write_skill(repo, "other", version=2, description="Новое")
+                        head = repo.commit("head")
+                        side, base_version, head_version = "base", None, 1
+                    proc, payload = self.diff_json(repo, base, head, code=1)
+                    self.assertEqual([s["name"] for s in payload["skills"]],
+                                     ["demo", "other"])
+                    demo = by_name(payload)["demo"]
+                    self.assertEqual(demo["status"], "invalid")
+                    self.assertEqual(demo["base_version"], base_version)
+                    self.assertEqual(demo["head_version"], head_version)
+                    self.assertEqual(demo["changed_fields"], [])
+                    self.assertFalse(demo["body_changed"])
+                    self.assertFalse(demo["mode_changed"])
+                    self.assertEqual(demo["changed_files"], [])
+                    self.assertEqual(findings(demo), [
+                        ("ERROR", "INVALID_CONTRACT", None, side, 1),
+                    ])
+                    self.assertNotIn("VERSION_JUMP", proc.stdout)
+                    other = by_name(payload)["other"]
+                    self.assertEqual(other["status"], "modified")
+                    self.assertEqual(other["changed_fields"], ["description", "version"])
+                    self.assertEqual(findings(other), [])
+                    self.assertEqual(payload["summary"], {
+                        "added": 0, "removed": 0, "modified": 1, "invalid": 1,
+                        "errors": 1, "reviews": 0,
+                    })
+                    text = run_diff(repo.root, ["--base", base, "--head", head])
+                    self.assertEqual(text.returncode, 1)
+                    self.assertIn("INVALID_CONTRACT", text.stdout)
+                    self.assertNotIn("VERSION_JUMP", text.stdout)
+
+    def test_v1_v2_v3_valid_versions_diff_boundaries(self):
+        cases = [
+            ("explicit-int-spaces", 1, '!!int " 2 "', 2, 0, [], ["description", "version"]),
+            ("sexagesimal-max", 9223372036854775806,
+             "153722867280912930:07", 9223372036854775807, 0, [],
+             ["description", "version"]),
+            ("sexagesimal-61", 1, "1:01", 61, 1,
+             [("ERROR", "VERSION_JUMP", "version", None, 1)],
+             ["description", "version"]),
+            ("decimal-max", 9223372036854775806, "9223372036854775807",
+             9223372036854775807, 0, [], ["description", "version"]),
+        ]
+        for name, base_version, expression, head_version, code, expected, fields in cases:
+            with self.subTest(name=name):
+                repo = self.fresh_repo()
+                fx.write_skill(repo, "demo", version=base_version)
+                base = repo.commit("base")
+                text = fx.make_skill("demo", version=base_version, description="Новое")
+                text = text.replace(f"version: {base_version}",
+                                    f"version: {expression}", 1)
+                fx.write_skill(repo, "demo", text)
+                head = repo.commit("head")
+                proc, payload = self.diff_json(repo, base, head, code=code)
+                demo = by_name(payload)["demo"]
+                self.assertEqual(demo["status"], "modified")
+                self.assertEqual(demo["base_version"], base_version)
+                self.assertEqual(demo["head_version"], head_version)
+                self.assertEqual(demo["changed_fields"], fields)
+                self.assertEqual(findings(demo), expected)
 
 
 if __name__ == "__main__":

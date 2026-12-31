@@ -52,8 +52,8 @@ type diffSummary struct {
 type diffSkill struct {
 	Name          string        `json:"name"`
 	Status        string        `json:"status"`
-	BaseVersion   *int          `json:"base_version"`
-	HeadVersion   *int          `json:"head_version"`
+	BaseVersion   *int64        `json:"base_version"`
+	HeadVersion   *int64        `json:"head_version"`
 	ChangedFields []string      `json:"changed_fields"`
 	BodyChanged   bool          `json:"body_changed"`
 	ModeChanged   bool          `json:"mode_changed"`
@@ -94,7 +94,7 @@ type treeSnapshot struct {
 }
 
 type contractView struct {
-	version  int
+	version  int64
 	strings  map[string]string
 	lists    map[string][]string
 	has      map[string]bool
@@ -103,7 +103,7 @@ type contractView struct {
 type sideSkill struct {
 	issues    map[string]int
 	valid     bool
-	version   int
+	version   int64
 	view      *contractView
 	body      string
 	mode      string
@@ -118,7 +118,7 @@ type sideSnapshot struct {
 
 func strPtr(value string) *string { return &value }
 
-func intPtr(value int) *int { return &value }
+func int64Ptr(value int64) *int64 { return &value }
 
 func normalizeSkillsDir(raw string) (string, error) {
 	if raw == "" || strings.Contains(raw, `\`) || strings.ContainsRune(raw, 0) {
@@ -420,7 +420,7 @@ func buildContractView(data map[string]any) (*contractView, bool) {
 	for key := range data {
 		view.has[key] = true
 	}
-	version, ok := data["version"].(int)
+	version, ok := versionValue(data["version"])
 	if !ok {
 		return nil, false
 	}
@@ -454,7 +454,7 @@ func buildContractView(data map[string]any) (*contractView, bool) {
 	return view, true
 }
 
-func parseContract(name string, content []byte) (*contractView, string, int, map[string]int) {
+func parseContract(name string, content []byte) (*contractView, string, int64, map[string]int) {
 	if !utf8.Valid(content) {
 		return nil, "", 0, map[string]int{"INVALID_CONTRACT": 1}
 	}
@@ -492,7 +492,7 @@ func buildSide(tree *treeSnapshot, blobs map[string][]byte) (*sideSnapshot, erro
 		}
 		var view *contractView
 		var body string
-		var version int
+		var version int64
 		if raw.skillMD != nil {
 			content, ok := blobs[raw.skillMD.obj]
 			if !ok {
@@ -753,12 +753,12 @@ func classify(base, head *sideSnapshot, baseSHA, headSHA, skillsDir string) *dif
 		b := base.skills[name]
 		h := head.skills[name]
 		var findings []diffFinding
-		var baseVersion, headVersion *int
+		var baseVersion, headVersion *int64
 		if b != nil && b.valid {
-			baseVersion = intPtr(b.version)
+			baseVersion = int64Ptr(b.version)
 		}
 		if h != nil && h.valid {
-			headVersion = intPtr(h.version)
+			headVersion = int64Ptr(h.version)
 		}
 		if (b != nil && len(b.issues) > 0) || (h != nil && len(h.issues) > 0) {
 			for _, pair := range []struct {

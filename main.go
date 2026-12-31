@@ -105,7 +105,7 @@ func run(args []string) int {
 		fields := map[string]any{}
 		fs.String("request", "", "краткий запрос без секретов")
 		fs.String("verdict", "", "ok, rejected, needs-data или aborted")
-		fs.Int("version", 0, "версия (по умолчанию из SKILL.md)")
+		fs.Int64("version", 0, "версия (по умолчанию из SKILL.md)")
 		fs.String("branch", "", "ветка")
 		fs.Int("exit-code", 0, "код возврата")
 		fs.String("failure-class", "", "причина отклонения")

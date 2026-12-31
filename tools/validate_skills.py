@@ -15,6 +15,7 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote
 
 from trigger_similarity import review_overlaps
+from version_limit import VERSION_MAX, valid_version
 
 try:
     import yaml
@@ -199,7 +200,7 @@ def check_contract(data, skill_dir, problems, shown, *, check_files=True):
 
     if "version" in data:
         version = data["version"]
-        if type(version) is not int or version < 1:
+        if not valid_version(version):
             problems.error(shown, "поле version: нужно целое число не меньше 1")
 
     effects = data.get("effects")

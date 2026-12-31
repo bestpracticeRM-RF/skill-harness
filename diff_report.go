@@ -33,11 +33,11 @@ func escapeJSONControls(text string) string {
 	return builder.String()
 }
 
-func diffVersionText(version *int) string {
+func diffVersionText(version *int64) string {
 	if version == nil {
 		return "—"
 	}
-	return strconv.Itoa(*version)
+	return strconv.FormatInt(*version, 10)
 }
 
 func diffListText(items []string) string {

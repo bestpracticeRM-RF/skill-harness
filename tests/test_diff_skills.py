@@ -268,6 +268,18 @@ class VersionLimitsTests(unittest.TestCase):
         self.assertEqual(log.returncode, 2, log.stdout + log.stderr)
         self.assertEqual(self.journal.read_bytes(), existing)
 
+        self.journal.unlink()
+        log = self.log("--version", "1_0")
+        self.assertEqual(log.returncode, 0, log.stdout + log.stderr)
+        row = json.loads(self.journal.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(row["version"], 10)
+        existing = self.journal.read_bytes()
+        for bad in ("_10", "10_", "1__0", "0x1_0"):
+            with self.subTest(version=bad):
+                log = self.log("--version", bad)
+                self.assertEqual(log.returncode, 2, log.stdout + log.stderr)
+                self.assertEqual(self.journal.read_bytes(), existing)
+
     def test_negative_versions_validate_log_brief(self):
         expressions = [
             '" 2 "',
@@ -275,6 +287,8 @@ class VersionLimitsTests(unittest.TestCase):
             '!!int ""',
             '!!int "   "',
             '!!int "+++2"',
+            '!!int "0o+2"',
+            '!!int "0o 2"',
             "true",
             "2.0",
             "0",
@@ -1591,6 +1605,8 @@ class DiffGitTests(unittest.TestCase):
             '!!int ""',
             '!!int "   "',
             '!!int "+++2"',
+            '!!int "0o+2"',
+            '!!int "0o 2"',
             "true",
             "2.0",
             "0",

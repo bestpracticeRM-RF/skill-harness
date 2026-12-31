@@ -370,7 +370,20 @@ func parseExplicitYAMLInt(raw string) (int64, error) {
 		result, err = pyIntDigits(value[2:], 16)
 	case value[0] == '0':
 		if len(value) >= 2 && (value[1] == 'o' || value[1] == 'O') {
-			result, err = pyIntDigits(value[2:], 8)
+			rest := strings.TrimRightFunc(value[2:], unicode.IsSpace)
+			if rest == "" {
+				return 0, errYAMLParse
+			}
+			for _, char := range rest {
+				if char < '0' || char > '7' {
+					return 0, errYAMLParse
+				}
+			}
+			parsed, ok := new(big.Int).SetString(rest, 8)
+			if !ok {
+				return 0, errYAMLParse
+			}
+			result = parsed
 		} else {
 			result, err = pyIntDigits(value, 8)
 		}

@@ -393,6 +393,8 @@ class Compatibility(unittest.TestCase):
             lambda text: text.replace("version: 1", 'version: !!str "2"', 1),
             lambda text: text.replace("version: 1", 'version: !!int "   "', 1),
             lambda text: text.replace("version: 1", 'version: !!int "+++2"', 1),
+            lambda text: text.replace("version: 1", 'version: !!int "0o+2"', 1),
+            lambda text: text.replace("version: 1", 'version: !!int "0o 2"', 1),
             lambda text: text.replace("version: 1", "version: true", 1),
             lambda text: text.replace("version: 1", "version: 2.0", 1),
             lambda text: text.replace("version: 1", "version: 0", 1),
@@ -525,16 +527,17 @@ class Compatibility(unittest.TestCase):
             self.assertEqual(row["version"], maximum)
 
         for label, prefix in (("py", "py"), ("go", "go")):
-            (skills / "demo" / "SKILL.md").write_text(valid_text, encoding="utf-8")
-            journal = root / f"{label}-decimal.jsonl"
-            proc = run(
-                prefix, "log", "--skills-dir", str(skills), "--journal", str(journal),
-                "--skill", "demo", "--request", "x", "--verdict", "ok",
-                "--version", "010",
-            )
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            row = json.loads(journal.read_text(encoding="utf-8").splitlines()[0])
-            self.assertEqual(row["version"], 10)
+            for raw_version in ("010", "1_0"):
+                (skills / "demo" / "SKILL.md").write_text(valid_text, encoding="utf-8")
+                journal = root / f"{label}-{raw_version}.jsonl"
+                proc = run(
+                    prefix, "log", "--skills-dir", str(skills), "--journal", str(journal),
+                    "--skill", "demo", "--request", "x", "--verdict", "ok",
+                    "--version", raw_version,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                row = json.loads(journal.read_text(encoding="utf-8").splitlines()[0])
+                self.assertEqual(row["version"], 10)
 
         (skills / "demo" / "SKILL.md").write_text(invalid_text, encoding="utf-8")
         results = [

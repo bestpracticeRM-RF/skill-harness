@@ -18,8 +18,37 @@ func (flag *decimalInt64Flag) String() string {
 	return strconv.FormatInt(flag.value, 10)
 }
 
+func parseDecimalInt64(raw string) (int64, error) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return 0, strconv.ErrSyntax
+	}
+	index := 0
+	if text[0] == '+' || text[0] == '-' {
+		index = 1
+	}
+	if index >= len(text) {
+		return 0, strconv.ErrSyntax
+	}
+	body := text[index:]
+	for position := 0; position < len(body); position++ {
+		char := body[position]
+		if char >= '0' && char <= '9' {
+			continue
+		}
+		if char == '_' && position > 0 && position+1 < len(body) &&
+			body[position-1] >= '0' && body[position-1] <= '9' &&
+			body[position+1] >= '0' && body[position+1] <= '9' {
+			continue
+		}
+		return 0, strconv.ErrSyntax
+	}
+	cleaned := text[:index] + strings.ReplaceAll(body, "_", "")
+	return strconv.ParseInt(cleaned, 10, 64)
+}
+
 func (flag *decimalInt64Flag) Set(raw string) error {
-	value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	value, err := parseDecimalInt64(raw)
 	if err != nil {
 		return err
 	}

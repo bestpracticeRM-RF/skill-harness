@@ -12,6 +12,7 @@ from harness_cli import ROOT
 
 MAKE = shutil.which("make")
 GO = shutil.which("go")
+GO_CHECK = bool(os.environ.get("SKILL_HARNESS_TEST_BIN"))
 REQUIRED_TARGETS = (
     "help", "setup", "build", "test", "validate", "conflicts",
     "check", "compare", "vet", "report", "ci", "clean",
@@ -28,19 +29,34 @@ def copy_project(destination):
         ROOT,
         destination,
         ignore=shutil.ignore_patterns(
-            ".git", ".venv", "bin", "out", "local-cli", "AGENTS.md",
-            "__pycache__", "*.pyc", "runs.jsonl",
+            ".git", ".venv", "bin", "out", "local-cli", "custom-out",
+            "AGENTS.md", "__pycache__", "*.pyc", "runs.jsonl", "skills",
         ),
     )
 
 
-def run_make(directory, *args, timeout=180):
+def make_fixture_skills(project):
+    fixtures = {
+        "fixture-alpha": ("проверь сертификаты кластера", "удали сертификат"),
+        "fixture-beta": ("покажи логи пода", "удали под"),
+    }
+    for name, (trigger, excluded) in fixtures.items():
+        directory = project / "skills" / name
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "SKILL.md").write_text(
+            f"---\ntriggers:\n  - \"{trigger}\"\nnot_for:\n  - \"{excluded}\"\n---\n# {name}\n",
+            encoding="utf-8",
+        )
+
+
+def run_make(directory, *args, timeout=180, env=None):
     return subprocess.run(
         [MAKE, *args],
         cwd=directory,
         text=True,
         capture_output=True,
         timeout=timeout,
+        env=env,
     )
 
 
@@ -68,6 +84,8 @@ class MakefileStaticTests(unittest.TestCase):
 class MakefileToolTests(unittest.TestCase):
     def setUp(self):
         if not MAKE:
+            if GO_CHECK:
+                self.fail("GNU Make обязателен для Go-проверки")
             self.skipTest("GNU Make недоступен")
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -125,13 +143,16 @@ class MakefileToolTests(unittest.TestCase):
         self.assertTrue((victim / "skill-harness").exists())
 
 
-@unittest.skipUnless(MAKE and GO, "нужны GNU Make и Go")
+@unittest.skipUnless(GO_CHECK, "интеграционные тесты Makefile выполняются в Go CLI check")
 class MakefileBuildTests(unittest.TestCase):
     def setUp(self):
+        if not MAKE or not GO:
+            self.fail("Для интеграционных тестов Makefile нужны GNU Make и Go")
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name) / "project"
         copy_project(self.directory)
+        make_fixture_skills(self.directory)
 
     def test_bin_override_and_nested_path(self):
         for binary in ("local-cli", "out/custom/cli"):
@@ -141,18 +162,32 @@ class MakefileBuildTests(unittest.TestCase):
                 self.assertTrue((self.directory / binary).is_file())
                 run = run_make(self.directory, "conflicts", f"BIN={binary}")
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertIn("Скиллов: 1", run.stdout)
+                self.assertIn("Скиллов: 2", run.stdout)
+                self.assertIn("ошибок: 0", run.stdout)
 
-    def test_build_runs_after_removing_go_source(self):
+    def test_build_observes_removed_go_source(self):
         extra = self.directory / "zz_temp.go"
-        extra.write_text("package main\n\nfunc init() {}\n", encoding="utf-8")
-        first = run_make(self.directory, "build")
+        extra.write_text(
+            'package main\n\nimport "fmt"\n\nfunc init() { fmt.Println("TEMP_MAKE_REBUILD_MARKER") }\n',
+            encoding="utf-8",
+        )
+        silent_env = {**os.environ, "MAKEFLAGS": "-s"}
+        binary = self.directory / "bin" / "skill-harness"
+
+        first = run_make(self.directory, "build", env=silent_env)
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        before = subprocess.run([str(binary), "--version"], text=True, capture_output=True, timeout=60)
+        self.assertEqual(before.returncode, 0, before.stdout + before.stderr)
+        self.assertIn("TEMP_MAKE_REBUILD_MARKER", before.stdout)
+        self.assertIn("skill-harness", before.stdout)
+
         extra.unlink()
-        second = run_make(self.directory, "build")
+        second = run_make(self.directory, "build", env=silent_env)
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        self.assertNotIn("Nothing to be done", second.stdout)
-        self.assertIn("build -o", second.stdout)
+        after = subprocess.run([str(binary), "--version"], text=True, capture_output=True, timeout=60)
+        self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
+        self.assertNotIn("TEMP_MAKE_REBUILD_MARKER", after.stdout)
+        self.assertIn("skill-harness", after.stdout)
 
     def test_build_refuses_symlinked_bin(self):
         victim = self.directory / "victim"
@@ -164,6 +199,19 @@ class MakefileBuildTests(unittest.TestCase):
         proc = run_make(self.directory, "build")
         self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("символической ссылкой", proc.stderr)
+        self.assertEqual(list(victim.iterdir()), [])
+
+    def test_build_refuses_symlinked_bin_parent(self):
+        victim = self.directory / "victim"
+        victim.mkdir()
+        try:
+            os.symlink(victim, self.directory / "custom-out")
+        except OSError:
+            self.skipTest("символические ссылки недоступны")
+        proc = run_make(self.directory, "build", "BIN=custom-out/cli")
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("символической ссылкой", proc.stderr)
+        self.assertFalse((victim / "cli").exists())
         self.assertEqual(list(victim.iterdir()), [])
 
 

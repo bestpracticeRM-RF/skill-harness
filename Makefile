@@ -36,13 +36,21 @@ $(VENV_STAMP): requirements.txt | $(VENV_PYTHON)
 	@touch "$@"
 
 build: ## Собрать Go CLI (PHONY: go build использует собственный кеш)
-	@if [ -L "bin" ]; then \
+	@target="$(BIN_ABS)"; \
+	if [ -L "bin" ]; then \
 		echo "ERROR: bin является символической ссылкой; сборка остановлена" >&2; exit 1; \
-	fi
-	@if [ -L "$(BIN_ABS)" ]; then \
+	fi; \
+	if [ -L "$$target" ]; then \
 		echo "ERROR: $(BIN) является символической ссылкой; сборка остановлена" >&2; exit 1; \
-	fi
-	@mkdir -p "$(dir $(BIN_ABS))"
+	fi; \
+	dir=$$(dirname "$$target"); \
+	while [ "$$dir" != "/" ] && [ "$$dir" != "." ]; do \
+		if [ -L "$$dir" ]; then \
+			echo "ERROR: каталог $$dir является символической ссылкой; сборка остановлена" >&2; exit 1; \
+		fi; \
+		dir=$$(dirname "$$dir"); \
+	done; \
+	mkdir -p "$$(dirname "$$target")"
 	"$(GO)" build -o "$(BIN_ABS)" .
 
 vet: setup-go ## Статический анализ Go

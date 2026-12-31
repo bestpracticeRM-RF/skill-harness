@@ -63,7 +63,7 @@ python-check: $(VENV_STAMP) ## Полная приёмка Python-эталона
 	"$(VENV_PYTHON)" tools/check.py
 
 go-check: build $(VENV_STAMP) ## Полная приёмка Go CLI
-	PYTHON="$(PYTHON_ABS)" "$(BIN_ABS)" check --root .
+	SKILL_HARNESS_REQUIRE_MAKE=1 PYTHON="$(PYTHON_ABS)" "$(BIN_ABS)" check --root .
 
 validate: build $(VENV_STAMP) ## Строгая валидация контрактов
 	PYTHON="$(PYTHON_ABS)" "$(BIN_ABS)" validate --strict --root .

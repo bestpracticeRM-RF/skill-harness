@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -12,10 +13,16 @@ from harness_cli import ROOT
 
 MAKE = shutil.which("make")
 GO = shutil.which("go")
+REQUIRE_MAKE = os.environ.get("SKILL_HARNESS_REQUIRE_MAKE") == "1"
 GO_CHECK = bool(os.environ.get("SKILL_HARNESS_TEST_BIN"))
 REQUIRED_TARGETS = (
     "help", "setup", "build", "test", "validate", "conflicts",
     "check", "compare", "vet", "report", "ci", "clean",
+)
+INHERITED_MAKE_VARIABLES = (
+    "BIN", "BIN_ABS", "VENV", "VENV_PYTHON", "PYTHON_ABS", "VENV_STAMP",
+    "JOURNAL", "REPORT_ARGS", "GO", "PYTHON",
+    "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES",
 )
 
 
@@ -49,6 +56,15 @@ def make_fixture_skills(project):
         )
 
 
+def isolated_environment(extra=None):
+    env = dict(os.environ)
+    for name in INHERITED_MAKE_VARIABLES:
+        env.pop(name, None)
+    if extra:
+        env.update(extra)
+    return env
+
+
 def run_make(directory, *args, timeout=180, env=None):
     return subprocess.run(
         [MAKE, *args],
@@ -56,7 +72,7 @@ def run_make(directory, *args, timeout=180, env=None):
         text=True,
         capture_output=True,
         timeout=timeout,
-        env=env,
+        env=isolated_environment(env),
     )
 
 
@@ -84,8 +100,8 @@ class MakefileStaticTests(unittest.TestCase):
 class MakefileToolTests(unittest.TestCase):
     def setUp(self):
         if not MAKE:
-            if GO_CHECK:
-                self.fail("GNU Make обязателен для Go-проверки")
+            if REQUIRE_MAKE:
+                self.fail("GNU Make обязателен для обязательной проверки Makefile")
             self.skipTest("GNU Make недоступен")
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -143,11 +159,14 @@ class MakefileToolTests(unittest.TestCase):
         self.assertTrue((victim / "skill-harness").exists())
 
 
-@unittest.skipUnless(GO_CHECK, "интеграционные тесты Makefile выполняются в Go CLI check")
 class MakefileBuildTests(unittest.TestCase):
     def setUp(self):
+        if not GO_CHECK and not REQUIRE_MAKE:
+            self.skipTest("интеграционные тесты Makefile выполняются в Go CLI check")
         if not MAKE or not GO:
-            self.fail("Для интеграционных тестов Makefile нужны GNU Make и Go")
+            if REQUIRE_MAKE:
+                self.fail("Для обязательных интеграционных тестов Makefile нужны GNU Make и Go")
+            self.skipTest("для интеграционных тестов Makefile нужны GNU Make и Go")
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name) / "project"
@@ -171,7 +190,7 @@ class MakefileBuildTests(unittest.TestCase):
             'package main\n\nimport "fmt"\n\nfunc init() { fmt.Println("TEMP_MAKE_REBUILD_MARKER") }\n',
             encoding="utf-8",
         )
-        silent_env = {**os.environ, "MAKEFLAGS": "-s"}
+        silent_env = {"MAKEFLAGS": "-s"}
         binary = self.directory / "bin" / "skill-harness"
 
         first = run_make(self.directory, "build", env=silent_env)
@@ -188,6 +207,28 @@ class MakefileBuildTests(unittest.TestCase):
         self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
         self.assertNotIn("TEMP_MAKE_REBUILD_MARKER", after.stdout)
         self.assertIn("skill-harness", after.stdout)
+
+    def test_nested_make_ignores_inherited_bin_and_makeflags(self):
+        external = self.directory.parent / "external-cli"
+        external.write_text("EXTERNAL BINARY MUST SURVIVE", encoding="utf-8")
+        inherited = {
+            "BIN": str(external),
+            "BIN_ABS": str(external),
+            "VENV": str(self.directory.parent / "inherited-venv"),
+            "VENV_PYTHON": str(self.directory.parent / "inherited-venv" / "bin" / "python"),
+            "PYTHON_ABS": str(self.directory.parent / "inherited-venv" / "bin" / "python"),
+            "VENV_STAMP": str(self.directory.parent / "inherited-stamp"),
+            "JOURNAL": str(self.directory.parent / "inherited.jsonl"),
+            "REPORT_ARGS": "--json",
+            "MAKEFLAGS": f"BIN={external}",
+            "MAKEOVERRIDES": f"BIN={external}",
+            "MFLAGS": f"BIN={external}",
+        }
+        with mock.patch.dict(os.environ, inherited):
+            proc = run_make(self.directory, "build")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(external.read_text(encoding="utf-8"), "EXTERNAL BINARY MUST SURVIVE")
+        self.assertTrue((self.directory / "bin" / "skill-harness").is_file())
 
     def test_build_refuses_symlinked_bin(self):
         victim = self.directory / "victim"

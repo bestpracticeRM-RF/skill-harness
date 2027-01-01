@@ -810,6 +810,179 @@ class Compatibility(unittest.TestCase):
             self.assertEqual(json.loads(py.stdout), expected)
             self.assertEqual(json.loads(go.stdout), expected)
 
+    def test_match_precision_compatibility(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+
+        def payload(status, entries=()):
+            matches = [
+                {
+                    "name": name, "version": version, "effects": "none",
+                    "score": score, "reason": reason,
+                }
+                for name, version, score, reason in entries
+            ]
+            return {
+                "schema_version": 1,
+                "status": status,
+                "total": len(matches),
+                "matches": matches,
+            }
+
+        no_match = payload("no_match")
+
+        def root_for(label, entries):
+            root = base / label
+            skills = root / "skills"
+            skills.mkdir(parents=True)
+            for name, triggers, description, not_for in entries:
+                directory = skills / name
+                directory.mkdir()
+                (directory / "SKILL.md").write_bytes(
+                    fx.make_skill(
+                        name, description=description,
+                        triggers=triggers, not_for=not_for,
+                    ).encode("utf-8")
+                )
+            return root
+
+        cases = (
+            (
+                "events",
+                [("events", ("события kubernetes",), "unrelated text", ("other query",))],
+                "--json", "события kubernetes",
+                payload("matched", [("events", 1, 100, "exact_trigger")]),
+                None,
+            ),
+            (
+                "events-similar",
+                [("events", ("события kubernetes",), "unrelated text", ("other query",))],
+                "--json", "СОБЫТИЯМИ K8S",
+                payload("matched", [("events", 1, 99, "similar_trigger")]),
+                None,
+            ),
+            (
+                "events-stdin",
+                [("events", ("события kubernetes",), "unrelated text", ("other query",))],
+                "--json", "-",
+                payload("matched", [("events", 1, 99, "similar_trigger")]),
+                "событиями kubernetes".encode("utf-8"),
+            ),
+            (
+                "secret-network",
+                [("target", ("check network rivona prod",), "unrelated text", ("other query",))],
+                "--json", "check secret rivona prod", no_match, None,
+            ),
+            (
+                "secret-network-ru",
+                [("target", ("проверь сеть rivona prod",), "unrelated text", ("other query",))],
+                "--json", "проверь секрет rivona prod", no_match, None,
+            ),
+            (
+                "v1-en",
+                [("target", ("check deployment status for brimwold in prod",),
+                  "unrelated text", ("other query",))],
+                "--json", "delete certificate check for brimwold in prod",
+                no_match, None,
+            ),
+            (
+                "v1-ru",
+                [("target", ("проверь статус deployment brimwold в prod",),
+                  "unrelated text", ("other query",))],
+                "--json", "удалить проверка сертификата brimwold в prod",
+                no_match, None,
+            ),
+            (
+                "description-leak",
+                [("target", ("show logs pod",), "check network rivona prod", ("other query",))],
+                "--json", "check secret rivona prod", no_match, None,
+            ),
+            (
+                "description-relevant",
+                [("target", ("check network rivona prod",), "check secret rivona prod",
+                  ("other query",))],
+                "--json", "check secret rivona prod",
+                payload("matched", [("target", 1, 80, "description")]), None,
+            ),
+            (
+                "multi-order",
+                [("multi", ("check secret rivona in prod", "check network rivona prod"),
+                  "unrelated text", ("other query",))],
+                "--json", "check secret rivona prod",
+                payload("matched", [("multi", 1, 99, "similar_trigger")]), None,
+            ),
+            (
+                "multi-reverse",
+                [("multi", ("check network rivona prod", "check secret rivona in prod"),
+                  "unrelated text", ("other query",))],
+                "--json", "check secret rivona prod",
+                payload("matched", [("multi", 1, 99, "similar_trigger")]), None,
+            ),
+            (
+                "query-side-empty",
+                [("target", ("check secret rivona prod",), "unrelated text", ("other query",))],
+                "--json", "check rivona prod",
+                payload("matched", [("target", 1, 85, "similar_trigger")]), None,
+            ),
+            (
+                "trigger-side-empty",
+                [("target", ("check rivona prod",), "unrelated text", ("other query",))],
+                "--json", "check secret rivona prod",
+                payload("matched", [("target", 1, 85, "similar_trigger")]), None,
+            ),
+            (
+                "blocked-not-for",
+                [("blocked", ("check secret rivona prod cluster namespace pod",),
+                  "unrelated text", ("check network rivona prod",))],
+                "--json", "check secret rivona prod", no_match, None,
+            ),
+            (
+                "allowed-not-for",
+                [("allowed", ("check secret rivona prod cluster namespace pod",),
+                  "unrelated text", ("other query",))],
+                "--json", "check secret rivona prod",
+                payload("matched", [("allowed", 1, 66, "similar_trigger")]), None,
+            ),
+            (
+                "events-ambiguous",
+                [
+                    ("precision-dev", ("check secret rivona dev",), "unrelated text", ("other query",)),
+                    ("precision-prod", ("check secret rivona prod",), "unrelated text", ("other query",)),
+                ],
+                "--json", "check secret rivona",
+                payload("ambiguous", [
+                    ("precision-dev", 1, 85, "similar_trigger"),
+                    ("precision-prod", 1, 85, "similar_trigger"),
+                ]),
+                None,
+            ),
+        )
+        for label, entries, flag, query, expected, stdin in cases:
+            with self.subTest(case=label):
+                root = root_for(label, entries)
+                py, go = self.match_both(
+                    root, flag, query, expected=0, stdin=stdin
+                )
+                self.assertEqual(json.loads(py.stdout), expected)
+                self.assertEqual(json.loads(go.stdout), expected)
+                text_query = "-" if query == "-" else query
+                if query == "-":
+                    self.match_both(root, "-", expected=0, stdin=stdin)
+                else:
+                    self.match_both(root, text_query, expected=0)
+
+        events_root = root_for(
+            "events-top1",
+            [("events", ("события kubernetes",), "unrelated text", ("other query",))],
+        )
+        py, go = self.match_both(
+            events_root, "--json", "--top", "1", "СОБЫТИЯМИ K8S", expected=0
+        )
+        expected = payload("matched", [("events", 1, 99, "similar_trigger")])
+        self.assertEqual(json.loads(py.stdout), expected)
+        self.assertEqual(json.loads(go.stdout), expected)
+
     def test_match_scale_compatibility(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

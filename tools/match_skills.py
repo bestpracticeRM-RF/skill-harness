@@ -12,12 +12,17 @@ import unicodedata
 from pathlib import Path
 
 import validate_skills
-from trigger_similarity import features, similarity
+from trigger_similarity import ACTIONS, ALIASES, features, similarity
 
 MAX_TOP = 100
 MAX_QUERY_RUNES = 4096
 MAX_STDIN_BYTES = 16384
 ENV_TERMS = {"prod", "dev", "staging"}
+SUBJECT_TERMS = frozenset(
+    value
+    for value in ALIASES.values()
+    if value and value not in ACTIONS and value != "not" and value not in ENV_TERMS
+)
 USAGE = """Использование: skill-harness match [--root DIR] [--skills-dir DIR] [--top N] [--json] [--] ЗАПРОС
 
 Найти кандидатов среди локальных скиллов по текстовому запросу.
@@ -274,13 +279,23 @@ def env_conflict(query_profile, phrase_profile):
     return bool(left and right and left.isdisjoint(right))
 
 
-def phrase_score(query_normalized, query_profile, raw_phrase):
+def topic_mismatch(query_profile, phrase_profile):
+    query_subject = query_profile[0] & SUBJECT_TERMS
+    phrase_subject = phrase_profile[0] & SUBJECT_TERMS
+    return bool(
+        query_subject and phrase_subject and query_subject.isdisjoint(phrase_subject)
+    )
+
+
+def phrase_score(query_normalized, query_profile, raw_phrase, *, check_topic=True):
     phrase_normalized = normalize_phrase(raw_phrase)
     phrase_profile = features(phrase_normalized)
     if env_conflict(query_profile, phrase_profile):
         return 0, True
     if phrase_normalized == query_normalized:
         return 100, False
+    if check_topic and topic_mismatch(query_profile, phrase_profile):
+        return 0, False
     return min(99, similarity(query_profile, phrase_profile)), False
 
 
@@ -300,12 +315,18 @@ def match_skills(skills, query, top):
                 trigger_best = score
         exclude_best = 0
         for phrase in skill["not_for"]:
-            score, _conflict = phrase_score(query_normalized, query_profile, phrase)
+            score, _conflict = phrase_score(
+                query_normalized, query_profile, phrase, check_topic=False
+            )
             if score > exclude_best:
                 exclude_best = score
         description_profile = features(normalize_phrase(skill["description"]))
         description_score = 0
-        if not all_triggers_conflict and not env_conflict(query_profile, description_profile):
+        if (
+            not all_triggers_conflict
+            and not env_conflict(query_profile, description_profile)
+            and not topic_mismatch(query_profile, description_profile)
+        ):
             description_score = 80 * similarity(query_profile, description_profile) // 100
         total_score = max(trigger_best, description_score)
         if trigger_best == 100:

@@ -885,6 +885,108 @@ class MatchQualityMetricsTests(unittest.TestCase):
             [],
         )
 
+    def test_standard_fixture_v1_targets_guard_in_memory(self):
+        baseline = json.loads(
+            quality.BASELINE_PATH.read_text(encoding="utf-8")
+        )
+        cases = fixture.build_cases()
+        cases_by_id = {case["id"]: case for case in cases}
+
+        def target_result(case):
+            group = fixture.group_of(case["kind"])
+            if group == "positive":
+                return {
+                    "schema_version": 1,
+                    "status": "matched",
+                    "total": 1,
+                    "matches": [{
+                        "name": case["expected"][0],
+                        "version": 1,
+                        "effects": "none",
+                        "score": 100,
+                        "reason": "exact_trigger",
+                    }],
+                }
+            if group == "negative":
+                return make_result("no_match", [])
+            return {
+                "schema_version": 1,
+                "status": "ambiguous",
+                "total": 2,
+                "matches": [
+                    {
+                        "name": name,
+                        "version": 1,
+                        "effects": "none",
+                        "score": 60,
+                        "reason": "similar_trigger",
+                    }
+                    for name in case["expected"]
+                ],
+            }
+
+        results = {
+            case["id"]: target_result(case) for case in cases
+        }
+        metrics, outcomes = quality.evaluate_cases(cases, results)
+        self.assertEqual(
+            quality.check_v1_targets(cases, outcomes, results), []
+        )
+        self.assertEqual(
+            quality.detect_regressions(
+                baseline, metrics, outcomes, results, cases_by_id
+            ),
+            [],
+        )
+
+        old_miss = next(
+            case for case in cases
+            if fixture.group_of(case["kind"]) == "positive"
+            and case["id"] not in baseline["guarantees"]
+        )
+        old_false = next(
+            case for case in cases
+            if fixture.group_of(case["kind"]) == "negative"
+            and case["id"] not in baseline["guarantees"]
+        )
+        regressed = dict(results)
+        regressed[old_miss["id"]] = make_result("no_match", [])
+        regressed[old_false["id"]] = {
+            "schema_version": 1,
+            "status": "matched",
+            "total": 1,
+            "matches": [{
+                "name": "foreign-candidate",
+                "version": 1,
+                "effects": "none",
+                "score": 60,
+                "reason": "similar_trigger",
+            }],
+        }
+        regressed_metrics, regressed_outcomes = quality.evaluate_cases(
+            cases, regressed
+        )
+        self.assertEqual(
+            quality.detect_regressions(
+                baseline, regressed_metrics, regressed_outcomes,
+                regressed, cases_by_id,
+            ),
+            [],
+        )
+        failures = quality.check_v1_targets(
+            cases, regressed_outcomes, regressed
+        )
+        self.assertEqual(len(failures), 2)
+        rendered = quality.format_failures(failures)
+        self.assertIn(old_miss["id"], rendered)
+        self.assertIn(old_false["id"], rendered)
+        self.assertIn("positive", rendered)
+        self.assertIn("negative", rendered)
+        self.assertIn(old_miss["expected"][0], rendered)
+        self.assertIn("foreign-candidate", rendered)
+        self.assertNotIn(old_miss["query"], rendered)
+        self.assertNotIn(old_false["query"], rendered)
+
     def test_makefile_target_wiring(self):
         text = (quality.ROOT / "Makefile").read_text(encoding="utf-8")
         lines = text.splitlines()

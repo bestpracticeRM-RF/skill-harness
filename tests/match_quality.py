@@ -862,6 +862,27 @@ def detect_regressions(baseline, metrics, outcomes, results_by_id, cases_by_id):
     )
 
 
+def check_v1_targets(cases, outcomes, results_by_id):
+    failures = []
+    for case in sorted(cases, key=lambda item: item["id"]):
+        case_id = case["id"]
+        group = fixture.group_of(case["kind"])
+        outcome = outcomes.get(case_id) or {}
+        if group == "positive":
+            ok = outcome.get("correct_matched")
+        elif group == "negative":
+            ok = outcome.get("correct_empty")
+        else:
+            ok = outcome.get("correct_ambiguous")
+        if not ok:
+            failures.append(
+                f"цель fixture v1 {group} {case_id}: "
+                f"ожидание={case['expected']!r} "
+                f"получено={describe_result(results_by_id.get(case_id))}"
+            )
+    return failures
+
+
 def render_metrics(metrics):
     labels = (
         ("Top-1", "positive_top1", "positive_total"),
@@ -926,20 +947,26 @@ def run_quality(go_binary, baseline_path=BASELINE_PATH, revise_baseline=False):
             lines = [f"baseline пересмотрен: {path}"]
         else:
             baseline = load_baseline(baseline_path, fixture_hash, counts, cases)
+            cases_by_id = {case["id"]: case for case in cases}
             failures = detect_regressions(
                 baseline,
                 metrics,
                 outcomes,
                 python_results,
-                {case["id"]: case for case in cases},
+                cases_by_id,
             )
+            if fixture.FIXTURE_VERSION == 1:
+                failures = failures + check_v1_targets(
+                    cases, outcomes, python_results
+                )
             if failures:
                 raise QualityError(format_failures(failures))
             lines = [
                 "baseline: OK "
-                f"(source={baseline.get('source_commit')}, fixture_sha256={fixture_hash})"
+                f"(source={baseline.get('source_commit')}, fixture_sha256={fixture_hash})",
+                "fixture v1 targets: OK",
             ]
-    lines = [
+    report_lines = [
         f"match quality: fixture v{fixture.FIXTURE_VERSION}, 100 synthetic skills, "
         f"{len(cases)} cases",
         f"fixture sha256: {fixture_hash}",
@@ -949,10 +976,10 @@ def run_quality(go_binary, baseline_path=BASELINE_PATH, revise_baseline=False):
         "",
         render_metrics(metrics),
         "",
-        lines[0],
+        *lines,
     ]
     duration = time.monotonic() - started
-    return "\n".join(lines), duration
+    return "\n".join(report_lines), duration
 
 
 def main(argv=None):

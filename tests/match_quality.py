@@ -955,17 +955,20 @@ def run_quality(go_binary, baseline_path=BASELINE_PATH, revise_baseline=False):
                 python_results,
                 cases_by_id,
             )
+            target_line = None
             if fixture.FIXTURE_VERSION == 1:
                 failures = failures + check_v1_targets(
                     cases, outcomes, python_results
                 )
+                target_line = "fixture v1 targets: OK"
             if failures:
                 raise QualityError(format_failures(failures))
             lines = [
                 "baseline: OK "
                 f"(source={baseline.get('source_commit')}, fixture_sha256={fixture_hash})",
-                "fixture v1 targets: OK",
             ]
+            if target_line is not None:
+                lines.append(target_line)
     report_lines = [
         f"match quality: fixture v{fixture.FIXTURE_VERSION}, 100 synthetic skills, "
         f"{len(cases)} cases",

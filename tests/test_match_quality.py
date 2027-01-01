@@ -1,10 +1,46 @@
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import match_quality as quality
 import match_quality_fixture as fixture
+
+
+def standard_target_result(case):
+    group = fixture.group_of(case["kind"])
+    if group == "positive":
+        return {
+            "schema_version": 1,
+            "status": "matched",
+            "total": 1,
+            "matches": [{
+                "name": case["expected"][0],
+                "version": 1,
+                "effects": "none",
+                "score": 100,
+                "reason": "exact_trigger",
+            }],
+        }
+    if group == "negative":
+        return make_result("no_match", [])
+    return {
+        "schema_version": 1,
+        "status": "ambiguous",
+        "total": 2,
+        "matches": [
+            {
+                "name": name,
+                "version": 1,
+                "effects": "none",
+                "score": 60,
+                "reason": "similar_trigger",
+            }
+            for name in case["expected"]
+        ],
+    }
 
 
 def make_result(status, names):
@@ -986,6 +1022,114 @@ class MatchQualityMetricsTests(unittest.TestCase):
         self.assertIn("foreign-candidate", rendered)
         self.assertNotIn(old_miss["query"], rendered)
         self.assertNotIn(old_false["query"], rendered)
+
+    def test_run_quality_v1_success_and_target_failure(self):
+        baseline = json.loads(
+            quality.BASELINE_PATH.read_text(encoding="utf-8")
+        )
+        cases = fixture.build_cases()
+        results = {
+            case["id"]: standard_target_result(case) for case in cases
+        }
+
+        def run_with(current_results):
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(
+                    quality, "validate_fixture_clis"
+                ))
+                stack.enter_context(mock.patch.object(
+                    quality, "python_batch", return_value=current_results
+                ))
+                stack.enter_context(mock.patch.object(
+                    quality, "go_batch", return_value=current_results
+                ))
+                stack.enter_context(mock.patch.object(
+                    quality, "compare_batches"
+                ))
+                stack.enter_context(mock.patch.object(
+                    quality, "spot_check_cli"
+                ))
+                return quality.run_quality(
+                    quality.ROOT / "tests" / "match_quality.py"
+                )
+
+        report, duration = run_with(results)
+        self.assertEqual(report.count("fixture v1 targets: OK"), 1)
+        self.assertEqual(report.count("baseline: OK"), 1)
+        self.assertIn("Top-1: 600/600", report)
+        self.assertGreaterEqual(duration, 0)
+
+        old_miss = next(
+            case for case in cases
+            if fixture.group_of(case["kind"]) == "positive"
+            and case["id"] not in baseline["guarantees"]
+        )
+        regressed = dict(results)
+        regressed[old_miss["id"]] = make_result("no_match", [])
+        with self.assertRaises(quality.QualityError) as context:
+            run_with(regressed)
+        message = str(context.exception)
+        self.assertIn("цель fixture v1 positive", message)
+        self.assertIn(old_miss["id"], message)
+        self.assertNotIn("fixture v1 targets: OK", message)
+
+    def test_run_quality_future_fixture_version_skips_v1_success(self):
+        baseline = json.loads(
+            quality.BASELINE_PATH.read_text(encoding="utf-8")
+        )
+        cases = fixture.build_cases()
+        counts = quality.case_counts(cases)
+        results = {
+            case["id"]: standard_target_result(case) for case in cases
+        }
+        future = json.loads(json.dumps(baseline))
+        future["fixture_version"] = 2
+        future["fixture_sha256"] = "future-hash"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline-v2.json"
+            path.write_text(
+                json.dumps(future, ensure_ascii=False), encoding="utf-8"
+            )
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(
+                    fixture, "FIXTURE_VERSION", 2
+                ))
+                stack.enter_context(mock.patch.object(
+                    fixture, "build_project"
+                ))
+                stack.enter_context(mock.patch.object(
+                    fixture, "fixture_digest", return_value="future-hash"
+                ))
+                stack.enter_context(mock.patch.object(
+                    quality, "validate_fixture_clis"
+                ))
+                stack.enter_context(mock.patch.object(
+                    quality, "python_batch", return_value=results
+                ))
+                stack.enter_context(mock.patch.object(
+                    quality, "go_batch", return_value=results
+                ))
+                stack.enter_context(mock.patch.object(
+                    quality, "compare_batches"
+                ))
+                stack.enter_context(mock.patch.object(
+                    quality, "spot_check_cli"
+                ))
+                v1_check = stack.enter_context(mock.patch.object(
+                    quality, "check_v1_targets",
+                    wraps=quality.check_v1_targets,
+                ))
+                report, duration = quality.run_quality(
+                    quality.ROOT / "tests" / "match_quality.py",
+                    baseline_path=path,
+                )
+        self.assertEqual(v1_check.call_count, 0)
+        self.assertNotIn("fixture v1 targets", report)
+        self.assertEqual(report.count("baseline: OK"), 1)
+        self.assertIn("fixture v2, 100 synthetic skills", report)
+        self.assertIn("Top-1: 600/600", report)
+        self.assertGreaterEqual(duration, 0)
+        self.assertEqual(counts["total"], 1000)
 
     def test_makefile_target_wiring(self):
         text = (quality.ROOT / "Makefile").read_text(encoding="utf-8")

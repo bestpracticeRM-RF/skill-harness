@@ -1,0 +1,371 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import match_quality as quality
+import match_quality_fixture as fixture
+
+
+def make_result(status, names):
+    matches = [
+        {
+            "name": name,
+            "version": 1,
+            "effects": "none",
+            "score": 100 - index,
+            "reason": "exact_trigger",
+        }
+        for index, name in enumerate(names)
+    ]
+    total = len(names)
+    return {
+        "schema_version": 1,
+        "status": status,
+        "total": total,
+        "matches": matches,
+    }
+
+
+def make_case(case_id, lang, kind, expected):
+    return {
+        "id": case_id,
+        "lang": lang,
+        "kind": kind,
+        "query": f"query {case_id}",
+        "expected": list(expected),
+    }
+
+
+def baseline_for(cases, results):
+    metrics, outcomes = quality.evaluate_cases(cases, results)
+    return quality.make_baseline(
+        metrics, outcomes, "test-hash", quality.case_counts(cases)
+    )
+
+
+class MatchQualityFixtureTests(unittest.TestCase):
+    def test_fixture_shape_determinism_and_validation(self):
+        cases = fixture.build_cases()
+        counts = fixture.validate_cases(cases)
+        self.assertEqual(len(cases), 1000)
+        self.assertEqual(counts[("lang", "ru")], 500)
+        self.assertEqual(counts[("lang", "en")], 500)
+        self.assertEqual(counts[("group", "positive")], 600)
+        self.assertEqual(counts[("group", "negative")], 200)
+        self.assertEqual(counts[("group", "ambiguous")], 200)
+        self.assertEqual(
+            sum(1 for case in cases if case["kind"] == "positive_exact"), 200
+        )
+        skills = list(fixture.iter_skills())
+        self.assertEqual(len(skills), 100)
+        self.assertEqual(len({skill["name"] for skill in skills}), 100)
+        for service in fixture.SERVICES:
+            self.assertEqual(
+                sum(1 for skill in skills if skill["service"] == service), 10
+            )
+            for task in fixture.TASKS:
+                pair = [
+                    skill["name"] for skill in skills
+                    if skill["service"] == service and skill["task"] == task["slug"]
+                ]
+                self.assertEqual(len(pair), 2)
+                self.assertEqual(
+                    {name.rsplit("-", 1)[1] for name in pair}, {"prod", "dev"}
+                )
+        target = next(
+            case for case in cases
+            if case["id"] == "pos-ru-zephyrion-pod-logs-prod-exact"
+        )
+        self.assertEqual(target["expected"], ["zephyrion-pod-logs-prod"])
+        self.assertEqual(target["kind"], "positive_exact")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first"
+            second = Path(tmp) / "second"
+            fixture.build_project(first)
+            fixture.build_project(second)
+            self.assertEqual(len(list((first / "skills").glob("*/SKILL.md"))), 100)
+            digest = fixture.fixture_digest(first, cases)
+            self.assertEqual(len(digest), 64)
+            self.assertEqual(digest, fixture.fixture_digest(second, cases))
+
+        broken = [dict(case, expected=list(case["expected"])) for case in cases]
+        broken[1]["id"] = broken[0]["id"]
+        with self.assertRaises(fixture.FixtureError):
+            fixture.validate_cases(broken)
+
+        broken = [dict(case, expected=list(case["expected"])) for case in cases]
+        broken[1]["query"] = f"  {broken[0]['query'].upper()}  "
+        with self.assertRaises(fixture.FixtureError):
+            fixture.validate_cases(broken)
+
+        broken = [dict(case, expected=list(case["expected"])) for case in cases]
+        positive = next(case for case in broken if case["expected"])
+        positive["expected"] = ["missing-skill"]
+        with self.assertRaises(fixture.FixtureError):
+            fixture.validate_cases(broken)
+
+        broken = [dict(case, expected=list(case["expected"])) for case in cases]
+        broken[0]["query"] = "   "
+        with self.assertRaises(fixture.FixtureError):
+            fixture.validate_cases(broken)
+
+
+class MatchQualityMetricsTests(unittest.TestCase):
+    def test_hand_labeled_metrics_include_second_candidate_and_false_answers(self):
+        cases = [
+            make_case("p1", "ru", "positive_exact", ["a"]),
+            make_case("p2", "ru", "positive_exact", ["b"]),
+            make_case("p3", "en", "positive_natural", ["c"]),
+            make_case("p4", "en", "positive_paraphrase", ["d"]),
+            make_case("n1", "ru", "negative_staging", []),
+            make_case("n2", "en", "negative_action", []),
+            make_case("a1", "ru", "ambiguous", ["a", "b"]),
+            make_case("a2", "en", "ambiguous", ["a", "b"]),
+            make_case("a3", "ru", "ambiguous", ["a", "b"]),
+        ]
+        results = {
+            "p1": make_result("ambiguous", ["b", "a"]),
+            "p2": make_result("no_match", []),
+            "p3": make_result("matched", ["d"]),
+            "p4": make_result("matched", ["d"]),
+            "n1": make_result("matched", ["a"]),
+            "n2": make_result("no_match", []),
+            "a1": make_result("ambiguous", ["b", "c"]),
+            "a2": make_result("ambiguous", ["b", "a"]),
+            "a3": make_result("matched", ["a"]),
+        }
+        metrics, outcomes = quality.evaluate_cases(cases, results)
+        self.assertTrue(outcomes["p1"]["top3"])
+        self.assertFalse(outcomes["p1"]["top1"])
+        self.assertFalse(outcomes["p1"]["correct_matched"])
+        self.assertTrue(outcomes["p2"]["miss"])
+        self.assertTrue(outcomes["p3"]["wrong"])
+        self.assertTrue(outcomes["n1"]["false_match"])
+        self.assertTrue(outcomes["n2"]["correct_empty"])
+        self.assertFalse(outcomes["a1"]["correct_ambiguous"])
+        self.assertTrue(outcomes["a2"]["correct_ambiguous"])
+        self.assertTrue(outcomes["a3"]["false_confidence"])
+        total = metrics["total"]
+        self.assertEqual(total["positive_total"], 4)
+        self.assertEqual(total["positive_top1"], 1)
+        self.assertEqual(total["positive_top3"], 2)
+        self.assertEqual(total["positive_matched"], 1)
+        self.assertEqual(total["positive_miss"], 1)
+        self.assertEqual(total["positive_wrong"], 1)
+        self.assertEqual(total["negative_total"], 2)
+        self.assertEqual(total["negative_false_match"], 1)
+        self.assertEqual(total["ambiguous_total"], 3)
+        self.assertEqual(total["ambiguous_correct"], 1)
+        self.assertEqual(total["ambiguous_false_confidence"], 1)
+        self.assertEqual(total["exact_total"], 2)
+        self.assertEqual(total["exact_top3"], 1)
+        self.assertEqual(total["paraphrase_top1"], 1)
+        self.assertEqual(total["natural_top1"], 0)
+        self.assertEqual(total["inexact_total"], 2)
+        self.assertEqual(total["inexact_top1"], 1)
+        self.assertEqual(total["inexact_top3"], 1)
+        self.assertEqual(metrics["ru"]["positive_top3"], 1)
+        self.assertEqual(metrics["en"]["positive_top1"], 1)
+        rendered = quality.render_metrics(metrics)
+        self.assertIn("[всего]", rendered)
+        self.assertIn("[ru]", rendered)
+        self.assertIn("[en]", rendered)
+        self.assertIn("Top-1: 1/4 (25.0%)", rendered)
+        self.assertIn("ложное совпадение: 1/2 (50.0%)", rendered)
+
+    def test_normal_pass_and_improvement(self):
+        cases = [make_case("p1", "ru", "positive_exact", ["a"])]
+        results = {"p1": make_result("matched", ["a"])}
+        baseline = baseline_for(cases, results)
+        self.assertEqual(
+            quality.detect_regressions(
+                baseline, *self.current(cases, results), {case["id"]: case for case in cases}
+            ),
+            [],
+        )
+        improved = {"p1": make_result("matched", ["a"])}
+        baseline_improved = baseline_for(
+            cases, {"p1": make_result("no_match", [])}
+        )
+        self.assertEqual(
+            quality.detect_regressions(
+                baseline_improved, *self.current(cases, improved),
+                {case["id"]: case for case in cases},
+            ),
+            [],
+        )
+
+    def test_loss_is_detected_even_when_another_case_improves(self):
+        cases = [
+            make_case("p1", "ru", "positive_exact", ["a"]),
+            make_case("p2", "ru", "positive_exact", ["b"]),
+            make_case("p3", "ru", "positive_exact", ["c"]),
+        ]
+        before = {
+            "p1": make_result("matched", ["a"]),
+            "p2": make_result("matched", ["b"]),
+            "p3": make_result("no_match", []),
+        }
+        after = {
+            "p1": make_result("matched", ["a"]),
+            "p2": make_result("no_match", []),
+            "p3": make_result("matched", ["c"]),
+        }
+        baseline = baseline_for(cases, before)
+        metrics, outcomes = quality.evaluate_cases(cases, after)
+        self.assertEqual(metrics["total"]["positive_top1"], 2)
+        self.assertEqual(
+            baseline["metrics"]["total"]["positive_top1"], 2
+        )
+        failures = quality.detect_regressions(
+            baseline, metrics, outcomes, after,
+            {case["id"]: case for case in cases},
+        )
+        self.assertTrue(any("positive p2" in line for line in failures), failures)
+        self.assertTrue(any("top1" in line for line in failures), failures)
+
+    def test_required_degradation_kinds(self):
+        scenarios = (
+            (
+                "positive_exact", ["a"],
+                ("ambiguous", ["x", "a"]), ("no_match", []),
+                "top3",
+            ),
+            (
+                "positive_exact", ["a"],
+                ("matched", ["a"]), ("ambiguous", ["a", "b"]),
+                "correct_matched",
+            ),
+            (
+                "positive_exact", ["a"],
+                ("matched", ["a"]), ("no_match", []),
+                "positive_miss",
+            ),
+            (
+                "positive_exact", ["a"],
+                ("matched", ["a"]), ("matched", ["b"]),
+                "positive_wrong",
+            ),
+            (
+                "negative_staging", [],
+                ("no_match", []), ("matched", ["a"]),
+                "negative_false_match",
+            ),
+            (
+                "ambiguous", ["a", "b"],
+                ("ambiguous", ["a", "b"]), ("matched", ["a"]),
+                "ambiguous_false_confidence",
+            ),
+            (
+                "ambiguous", ["a", "b"],
+                ("ambiguous", ["b", "a"]), ("ambiguous", ["b", "c"]),
+                "correct_ambiguous",
+            ),
+        )
+        for kind, expected, before_spec, after_spec, fragment in scenarios:
+            with self.subTest(kind=kind, fragment=fragment):
+                cases = [make_case("c1", "ru", kind, expected)]
+                before = {"c1": make_result(*before_spec)}
+                after = {"c1": make_result(*after_spec)}
+                baseline = baseline_for(cases, before)
+                metrics, outcomes = quality.evaluate_cases(cases, after)
+                failures = quality.detect_regressions(
+                    baseline, metrics, outcomes, after,
+                    {"c1": cases[0]},
+                )
+                self.assertTrue(failures, (kind, fragment))
+                self.assertTrue(
+                    any(fragment in line for line in failures), failures
+                )
+                self.assertTrue(any("c1" in line for line in failures), failures)
+
+    def test_baseline_file_health(self):
+        cases = [make_case("p1", "ru", "positive_exact", ["a"])]
+        results = {"p1": make_result("matched", ["a"])}
+        payload = baseline_for(cases, results)
+        counts = quality.case_counts(cases)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline.json"
+            path.write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            )
+            self.assertEqual(
+                quality.load_baseline(path, "test-hash", counts), payload
+            )
+
+            missing = Path(tmp) / "missing.json"
+            with self.assertRaisesRegex(quality.QualityError, "не найден"):
+                quality.load_baseline(missing, "test-hash", counts)
+
+            broken = Path(tmp) / "broken.json"
+            broken.write_text("{not json", encoding="utf-8")
+            with self.assertRaisesRegex(quality.QualityError, "повреждён"):
+                quality.load_baseline(broken, "test-hash", counts)
+
+            for mutate, fragment in (
+                (lambda item: item.update(schema=2), "schema"),
+                (lambda item: item.update(fixture_version=999), "версия"),
+                (lambda item: item.update(fixture_sha256="other"), "состав"),
+                (lambda item: item.update(counts={"total": 1}), "количества"),
+                (lambda item: item.update(guarantees=None), "гарантий"),
+                (lambda item: item["metrics"].pop("en"), "метрик"),
+            ):
+                data = json.loads(json.dumps(payload))
+                mutate(data)
+                target = Path(tmp) / "mutated.json"
+                target.write_text(
+                    json.dumps(data, ensure_ascii=False), encoding="utf-8"
+                )
+                with self.assertRaisesRegex(quality.QualityError, fragment):
+                    quality.load_baseline(target, "test-hash", counts)
+
+            metrics, outcomes = quality.evaluate_cases(cases, results)
+            for guarantees in (
+                {"p1": "111", "unknown-id": "111"},
+                {"p1": "bad"},
+            ):
+                corrupted = json.loads(json.dumps(payload))
+                corrupted["guarantees"] = guarantees
+                failures = quality.detect_regressions(
+                    corrupted, metrics, outcomes, results,
+                    {case["id"]: case for case in cases},
+                )
+                self.assertTrue(failures)
+
+    def test_makefile_target_wiring(self):
+        text = (quality.ROOT / "Makefile").read_text(encoding="utf-8")
+        lines = text.splitlines()
+        phony = []
+        collecting = False
+        for line in lines:
+            if line.startswith(".PHONY:"):
+                collecting = True
+            elif collecting and not line.startswith("\t"):
+                break
+            if collecting:
+                phony.extend(line.replace(".PHONY:", "", 1).split())
+        self.assertIn("test-match-quality", phony)
+        target_lines = [
+            line for line in lines if line.startswith("test-match-quality:")
+        ]
+        self.assertEqual(len(target_lines), 1)
+        self.assertIn("##", target_lines[0])
+        for aggregate in ("ci:", "ci-go:"):
+            matching = [line for line in lines if line.startswith(aggregate)]
+            self.assertEqual(len(matching), 1, aggregate)
+            parts = matching[0].split()
+            self.assertEqual(parts.count("test-match-quality"), 1, aggregate)
+        self.assertNotIn("test-match-quality", next(
+            line for line in lines if line.startswith("python-check:")
+        ))
+
+    @staticmethod
+    def current(cases, results):
+        metrics, outcomes = quality.evaluate_cases(cases, results)
+        return metrics, outcomes, results
+
+
+if __name__ == "__main__":
+    unittest.main()

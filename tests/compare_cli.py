@@ -740,6 +740,76 @@ class Compatibility(unittest.TestCase):
         self.assertEqual(py.stdout, b"")
         self.assertEqual(py.stderr, go.stderr)
 
+    def test_match_r010_queries_compatibility(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "skills").mkdir()
+        shutil.copytree(ROOT / "skills" / SKILL, root / "skills" / SKILL)
+        positives = (
+            ("В рендере demo-api у sidecar нет тега — это нарушение?", 66),
+            ("В рендере billing у web нет тега — это нарушение?", 72),
+            ("У web в рендере нет тега", 75),
+            ("Нет тега у контейнера в рендере", 66),
+            ("проверь тег образа в рендере", 100),
+            ("check image tag render", 99),
+            ("проверь тег образа", 85),
+            ("в рендере остался latest", 100),
+        )
+        negatives = (
+            "Просканируй образы в рендере на уязвимости",
+            "Проверь, какой тег в кластере",
+            "В кластере у sidecar нет тега — это нарушение?",
+            "Поправь values, чтобы тег стал явным",
+            "В рендере нет тега, добавь его",
+        )
+        no_match = {
+            "schema_version": 1,
+            "status": "no_match",
+            "total": 0,
+            "matches": [],
+        }
+        for query, score in positives:
+            expected = {
+                "schema_version": 1,
+                "status": "matched",
+                "total": 1,
+                "matches": [{
+                    "name": SKILL,
+                    "version": 4,
+                    "effects": "none",
+                    "score": score,
+                    "reason": "exact_trigger" if score == 100 else "similar_trigger",
+                }],
+            }
+            py, go = self.match_both(root, "--json", query, expected=0)
+            self.assertEqual(json.loads(py.stdout), expected)
+            self.assertEqual(json.loads(go.stdout), expected)
+            self.match_both(root, query, expected=0)
+        for query in negatives:
+            py, go = self.match_both(root, "--json", query, expected=0)
+            self.assertEqual(json.loads(py.stdout), no_match)
+            self.assertEqual(json.loads(go.stdout), no_match)
+            self.match_both(root, query, expected=0)
+        for query, expected in (
+            ("В рендере demo-api у sidecar нет тега — это нарушение?", {
+                "schema_version": 1,
+                "status": "matched",
+                "total": 1,
+                "matches": [{
+                    "name": SKILL, "version": 4, "effects": "none",
+                    "score": 66, "reason": "similar_trigger",
+                }],
+            }),
+            ("Просканируй образы в рендере на уязвимости", no_match),
+            ("В рендере нет тега, добавь его", no_match),
+        ):
+            py, go = self.match_both(
+                root, "--json", "-", expected=0, stdin=query.encode("utf-8")
+            )
+            self.assertEqual(json.loads(py.stdout), expected)
+            self.assertEqual(json.loads(go.stdout), expected)
+
     def test_match_scale_compatibility(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

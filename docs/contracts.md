@@ -151,7 +151,7 @@ printf '%s\n' 'show pod logs' | ./bin/skill-harness match --json -
   "status": "matched",
   "total": 1,
   "matches": [
-    {"name": "example-check-image-tag", "version": 3, "effects": "none", "score": 100, "reason": "exact_trigger"}
+    {"name": "example-check-image-tag", "version": 4, "effects": "none", "score": 100, "reason": "exact_trigger"}
   ]
 }
 ```
@@ -160,7 +160,7 @@ printf '%s\n' 'show pod logs' | ./bin/skill-harness match --json -
 
 ```text
 matched (1/1)
-1. example-check-image-tag [100%] exact_trigger v3 effects=none
+1. example-check-image-tag [100%] exact_trigger v4 effects=none
 ```
 
 Первая строка — `СТАТУС (показано/total)`; для `no_match` единственная строка `no_match (0/0)`. В `ambiguous` список выводится на тех же условиях. Исходная фраза, описание, совпавший триггер, пути и отфильтрованные кандидаты не выводятся; цвета, времени и абсолютных путей нет. Статус не разрешает выполнение даже при `effects: none`.

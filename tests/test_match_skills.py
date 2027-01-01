@@ -125,12 +125,105 @@ class MatchTests(unittest.TestCase):
                 self.assert_success(
                     ["--json", query],
                     result("matched", 1, [
-                        item("example-check-image-tag", score, reason, version=3),
+                        item("example-check-image-tag", score, reason, version=4),
                     ]),
                 )
         for query in ("какой образ запущен в кластере", "просканируй образы на уязвимости"):
             with self.subTest(exclusion=query):
                 self.assert_success(["--json", query], result("no_match", 0, []))
+
+    def test_r010_natural_queries_single_skill(self):
+        shutil.copytree(
+            ROOT / "skills" / "example-check-image-tag",
+            self.skills / "example-check-image-tag",
+        )
+        positives = (
+            ("В рендере demo-api у sidecar нет тега — это нарушение?", 66),
+            ("В рендере billing у web нет тега — это нарушение?", 72),
+            ("У web в рендере нет тега", 75),
+            ("Нет тега у контейнера в рендере", 66),
+            ("проверь тег образа в рендере", 100),
+            ("check image tag render", 99),
+            ("проверь тег образа", 85),
+            ("в рендере остался latest", 100),
+        )
+        negatives = (
+            "Просканируй образы в рендере на уязвимости",
+            "Проверь, какой тег в кластере",
+            "В кластере у sidecar нет тега — это нарушение?",
+            "Поправь values, чтобы тег стал явным",
+            "В рендере нет тега, добавь его",
+        )
+        for query, score in positives:
+            reason = "exact_trigger" if score == 100 else "similar_trigger"
+            expected = result(
+                "matched", 1,
+                [item("example-check-image-tag", score, reason, version=4)],
+            )
+            with self.subTest(positive=query):
+                self.assert_success(["--json", query], expected)
+        for query in negatives:
+            with self.subTest(negative=query):
+                self.assert_success(
+                    ["--json", query], result("no_match", 0, [])
+                )
+        for query, expected in (
+            (
+                "В рендере demo-api у sidecar нет тега — это нарушение?",
+                result("matched", 1, [
+                    item("example-check-image-tag", 66, "similar_trigger", version=4),
+                ]),
+            ),
+            (
+                "Просканируй образы в рендере на уязвимости",
+                result("no_match", 0, []),
+            ),
+            (
+                "В рендере нет тега, добавь его",
+                result("no_match", 0, []),
+            ),
+        ):
+            with self.subTest(stdin=query):
+                self.assert_success(
+                    ["--json", "-"], expected, stdin=query.encode("utf-8")
+                )
+
+    def test_r010_mixed_collection_positions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scale_fixture.build_project(root, 100, include_tools=False)
+            shutil.copytree(
+                ROOT / "skills" / "example-check-image-tag",
+                root / "skills" / "example-check-image-tag",
+            )
+            # Запрос R-010 дословно из kit/REGRESS.md.
+            code, stdout, stderr = run_match(
+                root, [
+                    "--json", "--top", "100",
+                    "В рендере demo-api у sidecar нет тега — это нарушение?",
+                ],
+            )
+            self.assertEqual(code, 0, stdout + stderr)
+            self.assertEqual(stderr, "")
+            payload = json.loads(stdout)
+            self.assertEqual(payload["status"], "matched")
+            self.assertEqual(payload["matches"][0]["name"], "example-check-image-tag")
+            self.assertEqual(payload["matches"][0]["version"], 4)
+            self.assertEqual(payload["matches"][0]["score"], 66)
+            self.assertEqual(payload["matches"][0]["reason"], "similar_trigger")
+            code, stdout, stderr = run_match(
+                root, [
+                    "--json", "--top", "100",
+                    "Просканируй образы в рендере на уязвимости",
+                ],
+            )
+            self.assertEqual(code, 0, stdout + stderr)
+            self.assertEqual(stderr, "")
+            payload = json.loads(stdout)
+            self.assertNotIn(
+                "example-check-image-tag",
+                [entry["name"] for entry in payload["matches"]],
+            )
 
     def test_m03_m04_scores(self):
         self.write_skill("only", "show pod logs")

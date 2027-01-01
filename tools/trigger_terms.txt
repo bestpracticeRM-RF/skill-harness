@@ -28,7 +28,7 @@ term status state состояние состояния статус стату�
 term service services svc сервис сервиса сервисы сервисов
 term error errors ошибка ошибки ошибок
 term crash crashes crashing crashloopbackoff падает падают упал упала
-term events event события событий
+term events event события событий событие событию событием событии событиям событиями событиях
 term certificate certificates cert certs сертификат сертификаты сертификата сертификатов
 term pipeline pipelines пайплайн пайплайна пайплайны
 term config configuration конфиг конфига конфигурация конфигурацию

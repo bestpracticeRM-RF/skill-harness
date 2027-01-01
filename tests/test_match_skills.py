@@ -1187,6 +1187,459 @@ class MatchTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(proc.stderr, b"")
 
+    def test_events_russian_forms_and_exact_priority(self):
+        self.write_skill(
+            "events", "события kubernetes", not_for=("other query",),
+            description="unrelated text",
+        )
+        for query in ("события kubernetes", "СОБЫТИЯ  KUBERNETES"):
+            with self.subTest(exact=query):
+                self.assert_success(
+                    ["--json", query],
+                    result("matched", 1, [
+                        item("events", 100, "exact_trigger"),
+                    ]),
+                )
+        for query in (
+            "событие kubernetes",
+            "событию kubernetes",
+            "событием kubernetes",
+            "событии kubernetes",
+            "событиям kubernetes",
+            "событиях kubernetes",
+            "событие k8s",
+            "событию k8s",
+            "событием k8s",
+            "событии k8s",
+            "событиям k8s",
+            "событиях k8s",
+            "СОБЫТИЯМИ K8S",
+        ):
+            with self.subTest(similar=query):
+                self.assert_success(
+                    ["--json", query],
+                    result("matched", 1, [
+                        item("events", 99, "similar_trigger"),
+                    ]),
+                )
+        self.assert_success(
+            ["--json", "-"],
+            result("matched", 1, [
+                item("events", 99, "similar_trigger"),
+            ]),
+            stdin="событиями kubernetes".encode("utf-8"),
+        )
+
+    def test_topic_relevance_precision(self):
+        def check(entries, query, expected, *, stdin=False):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                skills = root / "skills"
+                skills.mkdir()
+                for name, triggers, description, not_for in entries:
+                    directory = skills / name
+                    directory.mkdir()
+                    (directory / "SKILL.md").write_text(
+                        fx.make_skill(
+                            name, description=description,
+                            triggers=triggers, not_for=not_for,
+                        ),
+                        encoding="utf-8",
+                    )
+                if stdin:
+                    self.assert_success(
+                        ["--json", "-"], expected, root=root,
+                        stdin=query.encode("utf-8"),
+                    )
+                else:
+                    self.assert_success(["--json", query], expected, root=root)
+
+        no_match = result("no_match", 0, [])
+        cases = (
+            (
+                "en-secret-network",
+                [("target", ("check network rivona prod",), "unrelated text", ("other query",))],
+                "check secret rivona prod",
+                no_match,
+            ),
+            (
+                "ru-secret-network",
+                [("target", ("проверь сеть rivona prod",), "unrelated text", ("other query",))],
+                "проверь секрет rivona prod",
+                no_match,
+            ),
+            (
+                "v1-en-cert-deployment",
+                [("target", ("check deployment status for brimwold in prod",),
+                  "unrelated text", ("other query",))],
+                "delete certificate check for brimwold in prod",
+                no_match,
+            ),
+            (
+                "v1-ru-cert-deployment",
+                [("target", ("проверь статус deployment brimwold в prod",),
+                  "unrelated text", ("other query",))],
+                "удалить проверка сертификата brimwold в prod",
+                no_match,
+            ),
+            (
+                "description-leak-en",
+                [("target", ("show logs pod",), "check network rivona prod", ("other query",))],
+                "check secret rivona prod",
+                no_match,
+            ),
+            (
+                "description-leak-ru",
+                [("target", ("покажи логи пода",), "проверь сеть rivona prod", ("other query",))],
+                "проверь секрет rivona prod",
+                no_match,
+            ),
+            (
+                "other-service",
+                [("target", ("check network tarnvik prod",), "unrelated text", ("other query",))],
+                "check secret tarnvik prod",
+                no_match,
+            ),
+            (
+                "different-identifier",
+                [("target", ("check secret rivona prod",), "unrelated text", ("other query",))],
+                "check secret kestrix prod",
+                no_match,
+            ),
+            (
+                "different-action",
+                [("target", ("check secret rivona prod",), "unrelated text", ("other query",))],
+                "delete secret rivona prod",
+                no_match,
+            ),
+            (
+                "negation",
+                [("target", ("check secret rivona prod",), "unrelated text", ("other query",))],
+                "check secret rivona prod not",
+                no_match,
+            ),
+            (
+                "relevant-description",
+                [("target", ("check network rivona prod",), "check secret rivona prod",
+                  ("other query",))],
+                "check secret rivona prod",
+                result("matched", 1, [
+                    item("target", 80, "description"),
+                ]),
+            ),
+        )
+        for label, entries, query, expected in cases:
+            with self.subTest(case=label):
+                check(entries, query, expected)
+
+        multi = result("matched", 1, [
+            item("multi", 99, "similar_trigger"),
+        ])
+        for label, triggers in (
+            ("network-first", ("check network rivona prod", "check secret rivona in prod")),
+            ("secret-first", ("check secret rivona in prod", "check network rivona prod")),
+        ):
+            with self.subTest(case=label):
+                check(
+                    [("multi", triggers, "unrelated text", ("other query",))],
+                    "check secret rivona prod",
+                    multi,
+                )
+
+        for label, entries, query in (
+            (
+                "query-side-empty",
+                [("target", ("check secret rivona prod",), "unrelated text", ("other query",))],
+                "check rivona prod",
+            ),
+            (
+                "trigger-side-empty",
+                [("target", ("check rivona prod",), "unrelated text", ("other query",))],
+                "check secret rivona prod",
+            ),
+        ):
+            with self.subTest(case=label):
+                check(
+                    entries, query,
+                    result("matched", 1, [
+                        item("target", 85, "similar_trigger"),
+                    ]),
+                )
+
+        check(
+            [("blocked", ("check secret rivona prod cluster namespace pod",),
+              "unrelated text", ("check network rivona prod",))],
+            "check secret rivona prod",
+            no_match,
+        )
+        check(
+            [("allowed", ("check secret rivona prod cluster namespace pod",),
+              "unrelated text", ("other query",))],
+            "check secret rivona prod",
+            result("matched", 1, [
+                item("allowed", 66, "similar_trigger"),
+            ]),
+        )
+
+    def test_topic_relevance_preserves_ambiguous_and_top(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skills = root / "skills"
+            skills.mkdir()
+            for name, env in (("precision-dev", "dev"), ("precision-prod", "prod")):
+                directory = skills / name
+                directory.mkdir()
+                (directory / "SKILL.md").write_text(
+                    fx.make_skill(
+                        name, description="unrelated text",
+                        triggers=(f"check secret rivona {env}",),
+                        not_for=("other query",),
+                    ),
+                    encoding="utf-8",
+                )
+            expected = result("ambiguous", 2, [
+                item("precision-dev", 85, "similar_trigger"),
+                item("precision-prod", 85, "similar_trigger"),
+            ])
+            self.assert_success(
+                ["--json", "-"], expected, root=root,
+                stdin=b"check secret rivona",
+            )
+            self.assert_success(
+                ["--json", "--top", "1", "check secret rivona"],
+                result("ambiguous", 2, [
+                    item("precision-dev", 85, "similar_trigger"),
+                ]),
+                root=root,
+            )
+
+    def test_topic_context_status_and_database_compatibility(self):
+        def check(entries, query, expected, *, stdin=False):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                skills = root / "skills"
+                skills.mkdir()
+                for name, triggers, description, not_for in entries:
+                    directory = skills / name
+                    directory.mkdir()
+                    (directory / "SKILL.md").write_text(
+                        fx.make_skill(
+                            name, description=description,
+                            triggers=triggers, not_for=not_for,
+                        ),
+                        encoding="utf-8",
+                    )
+                if stdin:
+                    self.assert_success(
+                        ["--json", "-"], expected, root=root,
+                        stdin=query.encode("utf-8"),
+                    )
+                else:
+                    self.assert_success(["--json", query], expected, root=root)
+
+        no_match = result("no_match", 0, [])
+
+        def single(trigger, description="unrelated text", not_for=("other query",)):
+            return [("target", (trigger,), description, not_for)]
+
+        cases = (
+            (
+                "en-cert-status-deployment-status",
+                single("check deployment status nemora prod"),
+                "check certificate status nemora prod",
+                no_match,
+                False,
+            ),
+            (
+                "ru-cert-status-deployment-status",
+                single("проверь статус деплоймента nemora prod"),
+                "проверь статус сертификата nemora prod",
+                no_match,
+                False,
+            ),
+            (
+                "en-database-postgres",
+                single("check postgres nemora prod"),
+                "check database nemora prod",
+                result("matched", 1, [item("target", 75, "similar_trigger")]),
+                False,
+            ),
+            (
+                "ru-db-postgres-stdin",
+                single("проверь постгрес nemora prod"),
+                "проверь бд nemora prod",
+                result("matched", 1, [item("target", 75, "similar_trigger")]),
+                True,
+            ),
+            (
+                "en-postgres-database",
+                single("check db nemora prod"),
+                "check postgresql nemora prod",
+                result("matched", 1, [item("target", 75, "similar_trigger")]),
+                False,
+            ),
+            (
+                "en-status-prefix",
+                single("check deployment status nemora prod"),
+                "check state nemora prod",
+                result("matched", 1, [item("target", 88, "similar_trigger")]),
+                False,
+            ),
+            (
+                "en-status-shared",
+                single("check deployment status nemora prod"),
+                "check status nemora prod",
+                result("matched", 1, [item("target", 88, "similar_trigger")]),
+                False,
+            ),
+            (
+                "en-status-against-secret",
+                single("check secret nemora prod"),
+                "check status nemora prod",
+                no_match,
+                False,
+            ),
+            (
+                "en-concrete-subject-with-status",
+                single("check certificate status nemora prod cluster"),
+                "check certificate status nemora prod",
+                result("matched", 1, [item("target", 90, "similar_trigger")]),
+                False,
+            ),
+            (
+                "en-status-exact",
+                single("check certificate status nemora prod"),
+                "check certificate status nemora prod",
+                result("matched", 1, [item("target", 100, "exact_trigger")]),
+                False,
+            ),
+            (
+                "en-other-service-status",
+                single("check deployment status rivona prod"),
+                "check certificate status rivona prod",
+                no_match,
+                False,
+            ),
+            (
+                "description-status-mismatch",
+                single(
+                    "show logs pod",
+                    description="check deployment status nemora prod",
+                ),
+                "check certificate status nemora prod",
+                no_match,
+                False,
+            ),
+            (
+                "description-database-postgres",
+                single(
+                    "show logs pod",
+                    description="check postgres nemora prod",
+                ),
+                "check database nemora prod",
+                result("matched", 1, [item("target", 60, "description")]),
+                False,
+            ),
+            (
+                "database-status-postgres",
+                single("check postgres status nemora prod"),
+                "check database status nemora prod",
+                result("matched", 1, [item("target", 80, "similar_trigger")]),
+                False,
+            ),
+            (
+                "database-different-env",
+                single("check postgres nemora dev"),
+                "check database nemora prod",
+                no_match,
+                False,
+            ),
+            (
+                "database-different-identifier",
+                single("check postgres rivona prod"),
+                "check database nemora prod",
+                no_match,
+                False,
+            ),
+            (
+                "database-negation",
+                single("check postgres nemora prod"),
+                "check database nemora prod not",
+                no_match,
+                False,
+            ),
+            (
+                "database-incompatible-action",
+                single("check postgres nemora prod"),
+                "delete database nemora prod",
+                no_match,
+                False,
+            ),
+            (
+                "database-below-threshold",
+                single("check postgres nemora prod"),
+                "check database nemora prod cluster namespace pod",
+                no_match,
+                False,
+            ),
+            (
+                "blocked-not-for",
+                single(
+                    "check certificate status nemora prod cluster namespace pod",
+                    not_for=("check deployment status nemora prod",),
+                ),
+                "check certificate status nemora prod",
+                no_match,
+                False,
+            ),
+            (
+                "allowed-not-for",
+                single(
+                    "check certificate status nemora prod cluster namespace pod",
+                ),
+                "check certificate status nemora prod",
+                result("matched", 1, [item("target", 71, "similar_trigger")]),
+                False,
+            ),
+        )
+        for label, entries, query, expected, stdin in cases:
+            with self.subTest(case=label):
+                check(entries, query, expected, stdin=stdin)
+
+        multi = result("matched", 1, [
+            item("multi", 90, "similar_trigger"),
+        ])
+        for label, triggers in (
+            (
+                "relevant-first",
+                ("check certificate status nemora prod cluster",
+                 "check deployment status nemora prod"),
+            ),
+            (
+                "irrelevant-first",
+                ("check deployment status nemora prod",
+                 "check certificate status nemora prod cluster"),
+            ),
+        ):
+            with self.subTest(case=label):
+                check(
+                    [("multi", triggers, "unrelated text", ("other query",))],
+                    "check certificate status nemora prod",
+                    multi,
+                )
+
+        check(
+            [
+                ("db-exact", ("check database nemora prod",), "unrelated text", ("other query",)),
+                ("pg-similar", ("check postgres nemora prod",), "unrelated text", ("other query",)),
+            ],
+            "check database nemora prod",
+            result("matched", 2, [
+                item("db-exact", 100, "exact_trigger"),
+                item("pg-similar", 75, "similar_trigger"),
+            ]),
+        )
+
     def test_m17_hundred_synthetic_skills(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

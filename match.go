@@ -38,6 +38,18 @@ const matchUsage = `Использование: skill-harness match [--root DIR]
 
 var matchEnvTerms = map[string]bool{"prod": true, "dev": true, "staging": true}
 
+var matchSubjectVocabulary = func() map[string]bool {
+	result := map[string]bool{}
+	for _, canonical := range vocab.aliases {
+		if canonical == "" || vocab.actions[canonical] ||
+			canonical == "not" || matchEnvTerms[canonical] {
+			continue
+		}
+		result[canonical] = true
+	}
+	return result
+}()
+
 type matchError struct {
 	code    int
 	message string
@@ -335,7 +347,49 @@ func matchEnvConflict(left, right triggerProfile) bool {
 	return len(leftEnv) > 0 && len(rightEnv) > 0 && !intersects(leftEnv, rightEnv)
 }
 
-func matchPhraseScore(queryNormalized string, queryProfile triggerProfile, rawPhrase string) (int, bool) {
+func matchProfileSubjectTerms(profile triggerProfile) map[string]bool {
+	result := map[string]bool{}
+	for term := range profile.terms {
+		if matchSubjectVocabulary[term] {
+			result[term] = true
+		}
+	}
+	return result
+}
+
+func matchTermsWithoutStatus(terms map[string]bool) map[string]bool {
+	result := map[string]bool{}
+	for term := range terms {
+		if term != "status" {
+			result[term] = true
+		}
+	}
+	return result
+}
+
+func matchTopicMismatch(left, right triggerProfile) bool {
+	leftSubjects := matchProfileSubjectTerms(left)
+	rightSubjects := matchProfileSubjectTerms(right)
+	if len(leftSubjects) == 0 || len(rightSubjects) == 0 {
+		return false
+	}
+	leftSelected, rightSelected := leftSubjects, rightSubjects
+	leftWithoutStatus := matchTermsWithoutStatus(leftSubjects)
+	rightWithoutStatus := matchTermsWithoutStatus(rightSubjects)
+	if len(leftWithoutStatus) > 0 && len(rightWithoutStatus) > 0 {
+		leftSelected, rightSelected = leftWithoutStatus, rightWithoutStatus
+	}
+	if intersects(leftSelected, rightSelected) {
+		return false
+	}
+	if (leftSelected["database"] && rightSelected["postgres"]) ||
+		(leftSelected["postgres"] && rightSelected["database"]) {
+		return false
+	}
+	return true
+}
+
+func matchPhraseScore(queryNormalized string, queryProfile triggerProfile, rawPhrase string, checkTopic bool) (int, bool) {
 	phraseNormalized := normalizePhrase(rawPhrase)
 	phraseProfile := features(phraseNormalized)
 	if matchEnvConflict(queryProfile, phraseProfile) {
@@ -343,6 +397,9 @@ func matchPhraseScore(queryNormalized string, queryProfile triggerProfile, rawPh
 	}
 	if phraseNormalized == queryNormalized {
 		return 100, false
+	}
+	if checkTopic && matchTopicMismatch(queryProfile, phraseProfile) {
+		return 0, false
 	}
 	score := similarity(queryProfile, phraseProfile)
 	if score > 99 {
@@ -359,7 +416,7 @@ func matchSkills(skills []matchSkill, query string, top int) matchResult {
 		triggerBest := 0
 		allTriggersConflict := len(skill.triggers) > 0
 		for _, phrase := range skill.triggers {
-			score, conflict := matchPhraseScore(queryNormalized, queryProfile, phrase)
+			score, conflict := matchPhraseScore(queryNormalized, queryProfile, phrase, true)
 			if !conflict {
 				allTriggersConflict = false
 			}
@@ -369,14 +426,15 @@ func matchSkills(skills []matchSkill, query string, top int) matchResult {
 		}
 		excludeBest := 0
 		for _, phrase := range skill.notFor {
-			score, _ := matchPhraseScore(queryNormalized, queryProfile, phrase)
+			score, _ := matchPhraseScore(queryNormalized, queryProfile, phrase, false)
 			if score > excludeBest {
 				excludeBest = score
 			}
 		}
 		descriptionProfile := features(normalizePhrase(skill.description))
 		descriptionScore := 0
-		if !allTriggersConflict && !matchEnvConflict(queryProfile, descriptionProfile) {
+		if !allTriggersConflict && !matchEnvConflict(queryProfile, descriptionProfile) &&
+			!matchTopicMismatch(queryProfile, descriptionProfile) {
 			descriptionScore = 80 * similarity(queryProfile, descriptionProfile) / 100
 		}
 		totalScore := max(triggerBest, descriptionScore)

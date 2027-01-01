@@ -532,17 +532,27 @@ def validate_baseline_consistency(baseline, cases_by_id):
                         f"baseline повреждён: metrics.{scope}.{small}={left} "
                         f"больше {big}={right}"
                     )
-            for sum_fields, denominator in (
-                (("positive_miss", "positive_wrong"), "positive_total"),
-                (("ambiguous_correct", "ambiguous_false_confidence"), "ambiguous_total"),
+            # positive_matched + positive_miss + positive_wrong <= positive_total
+            # follows from positive_matched <= positive_top1 and the next check.
+            for fields, denominator in (
+                (("positive_top3", "positive_miss"), "positive_total"),
+                (
+                    ("positive_top1", "positive_miss", "positive_wrong"),
+                    "positive_total",
+                ),
+                (
+                    ("ambiguous_correct", "ambiguous_false_confidence"),
+                    "ambiguous_total",
+                ),
             ):
-                values = [parsed.get((scope, field)) for field in sum_fields]
+                values = [parsed.get((scope, field)) for field in fields]
                 limit = parsed.get((scope, denominator))
                 if all(value is not None for value in values) and limit is not None:
                     if sum(values) > limit:
                         failures.append(
-                            f"baseline повреждён: metrics.{scope} сумма "
-                            f"{'+'.join(sum_fields)} больше {denominator}={limit}"
+                            f"baseline повреждён: metrics.{scope} "
+                            f"{' + '.join(fields)} = {sum(values)} > "
+                            f"{denominator} = {limit}"
                         )
         for field in METRIC_FIELDS:
             values = [

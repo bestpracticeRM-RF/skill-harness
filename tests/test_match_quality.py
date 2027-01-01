@@ -351,7 +351,9 @@ class MatchQualityMetricsTests(unittest.TestCase):
             )
             with self.assertRaises(quality.QualityError) as context:
                 quality.load_baseline(path, fixture_hash, counts, cases)
-        self.assertIn(fragment, str(context.exception))
+        message = str(context.exception)
+        self.assertIn(fragment, message)
+        return message
 
     def test_baseline_file_health(self):
         cases = [make_case("p1", "ru", "positive_exact", ["a"])]
@@ -543,6 +545,131 @@ class MatchQualityMetricsTests(unittest.TestCase):
                     path, baseline["fixture_sha256"], counts, cases
                 )
         self.assertIn("positive_top1", str(context.exception))
+
+    def test_real_baseline_copy_rejects_positive_counter_contradiction(self):
+        baseline = json.loads(
+            quality.BASELINE_PATH.read_text(encoding="utf-8")
+        )
+        cases = fixture.build_cases()
+        counts = quality.case_counts(cases)
+        baseline["metrics"]["ru"]["positive_wrong"] = 1
+        baseline["metrics"]["total"]["positive_wrong"] = 1
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline.json"
+            path.write_text(
+                json.dumps(baseline, ensure_ascii=False), encoding="utf-8"
+            )
+            with self.assertRaises(quality.QualityError) as context:
+                quality.load_baseline(
+                    path, baseline["fixture_sha256"], counts, cases
+                )
+        message = str(context.exception)
+        self.assertIn("ru", message)
+        self.assertIn("positive_wrong", message)
+        self.assertIn("positive_total", message)
+
+    def test_positive_counter_constraints_are_independent(self):
+        # Верный второй кандидат в ambiguous: Top-3 есть, Top-1 и matched нет.
+        cases_top3 = [make_case("p1", "ru", "positive_exact", ["a"])]
+        results_top3 = {"p1": make_result("ambiguous", ["x", "a"])}
+        payload_top3 = baseline_for(cases_top3, results_top3)
+        self.assertEqual(payload_top3["guarantees"], {"p1": "010"})
+        data = json.loads(json.dumps(payload_top3))
+        for scope in ("total", "ru"):
+            data["metrics"][scope]["positive_miss"] = 1
+        message = self.assert_invalid_baseline(
+            data, cases_top3, "test-hash", "positive_top3"
+        )
+        self.assertIn("total", message)
+        self.assertIn("ru", message)
+        self.assertIn("positive_miss", message)
+        self.assertIn("positive_total", message)
+
+        # Верный первый кандидат в ambiguous: Top-1 есть, matched нет.
+        cases_top1 = [make_case("p1", "ru", "positive_exact", ["a"])]
+        results_top1 = {"p1": make_result("ambiguous", ["a", "x"])}
+        payload_top1 = baseline_for(cases_top1, results_top1)
+        self.assertEqual(payload_top1["guarantees"], {"p1": "110"})
+        data = json.loads(json.dumps(payload_top1))
+        for scope in ("total", "ru"):
+            data["metrics"][scope]["positive_wrong"] = 1
+        message = self.assert_invalid_baseline(
+            data, cases_top1, "test-hash", "positive_top1"
+        )
+        self.assertIn("total", message)
+        self.assertIn("ru", message)
+        self.assertIn("positive_wrong", message)
+        self.assertIn("positive_total", message)
+
+    def test_positive_counter_boundaries_and_full_success_are_allowed(self):
+        cases = [
+            make_case("p_wrong_second", "ru", "positive_exact", ["a"]),
+            make_case("p_ambiguous_first", "ru", "positive_exact", ["b"]),
+            make_case("p_full", "ru", "positive_exact", ["c"]),
+            make_case("n1", "ru", "negative_staging", []),
+            make_case("a1", "ru", "ambiguous", ["a", "b"]),
+        ]
+        results = {
+            "p_wrong_second": make_result("matched", ["foreign", "a"]),
+            "p_ambiguous_first": make_result("ambiguous", ["b", "foreign"]),
+            "p_full": make_result("matched", ["c"]),
+            "n1": make_result("no_match", []),
+            "a1": make_result("ambiguous", ["b", "a"]),
+        }
+        payload = baseline_for(cases, results)
+        self.assertEqual(payload["guarantees"], {
+            "a1": "a", "n1": "e", "p_ambiguous_first": "110",
+            "p_full": "111", "p_wrong_second": "010",
+        })
+        counts = quality.case_counts(cases)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline.json"
+            path.write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            )
+            self.assertEqual(
+                quality.load_baseline(path, "test-hash", counts, cases),
+                payload,
+            )
+        metrics, outcomes = quality.evaluate_cases(cases, results)
+        self.assertEqual(
+            quality.detect_regressions(
+                payload, metrics, outcomes, results,
+                {case["id"]: case for case in cases},
+            ),
+            [],
+        )
+
+        success_cases = [
+            make_case("p1", "ru", "positive_exact", ["a"]),
+            make_case("p2", "en", "positive_paraphrase", ["b"]),
+            make_case("n1", "ru", "negative_staging", []),
+            make_case("n2", "en", "negative_action", []),
+            make_case("a1", "ru", "ambiguous", ["a", "b"]),
+            make_case("a2", "en", "ambiguous", ["a", "b"]),
+        ]
+        success_results = {
+            "p1": make_result("matched", ["a"]),
+            "p2": make_result("matched", ["b"]),
+            "n1": make_result("no_match", []),
+            "n2": make_result("no_match", []),
+            "a1": make_result("ambiguous", ["a", "b"]),
+            "a2": make_result("ambiguous", ["b", "a"]),
+        }
+        success_payload = baseline_for(success_cases, success_results)
+        success_counts = quality.case_counts(success_cases)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "success.json"
+            path.write_text(
+                json.dumps(success_payload, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                quality.load_baseline(
+                    path, "test-hash", success_counts, success_cases
+                ),
+                success_payload,
+            )
 
     def test_empty_guarantees_and_improvement_are_allowed(self):
         cases = [

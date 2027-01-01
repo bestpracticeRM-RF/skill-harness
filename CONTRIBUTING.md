@@ -28,7 +28,7 @@
 | `check.go` | строгая проверка и запуск unittest через Python |
 | `journal.go`, `report.go`, `sensitive.go` | журнал прогонов, отчёты и фильтр чувствительных данных |
 | `tools/` | эталонная реализация CLI на Python, включая `diff_skills.py` и `match_skills.py`, общий словарь `trigger_terms.txt` и вспомогательные скрипты |
-| `tests/` | общий набор unittest для Go и Python, `compare_cli.py`, `version_corpus.py`, `test_match_skills.py`, `regress_fixtures.py`, `diff_fixture.py` и масштабные `scale_fixture.py` / `scale_cli.py` |
+| `tests/` | общий набор unittest для Go и Python, `compare_cli.py`, `version_corpus.py`, `test_match_skills.py`, `match_quality.py`, `match_quality_fixture.py`, `test_match_quality.py`, `data/match_quality_baseline.json`, `regress_fixtures.py`, `diff_fixture.py` и масштабные `scale_fixture.py` / `scale_cli.py` |
 | `skills/` | скиллы с `SKILL.md`, ресурсами и скриптами |
 | `kit/` | методические материалы: автору, ревьюеру, регрессии и пересмотр |
 | `docs/` | контракт, замысел, пробелы и правила роутинга |
@@ -84,10 +84,11 @@ make check
 | `make check` | полная локальная приёмка: Go-тесты, Go CLI check, Python check и сравнение реализаций |
 | `make compare` | сравнение Go CLI с Python-эталоном (`tests/compare_cli.py`) |
 | `make test-scale` | масштабные функциональные проверки S01–S12 на синтетических коллекциях 1/10/50/100 скиллов |
+| `make test-match-quality` | качество `match` на 100 контрактах/1000 запросах и контроль деградации по baseline |
 | `make benchmark` | замеры производительности `validate --strict`, `conflicts`, `brief`, `report --json` |
 | `make vet` | статический анализ Go (`go vet ./...`) |
 | `make report` | отчёт по журналу; по умолчанию `runs/runs.sample.jsonl` |
-| `make ci` | полный набор проверок CI: setup, проверка модулей, vet, check и test-scale |
+| `make ci` | полный набор проверок CI: setup, проверка модулей, vet, check, test-scale и test-match-quality |
 | `make clean` | удаляет только известные артефакты сборки |
 
 Вспомогательные цели для отдельных этапов: `setup-python`, `setup-go`, `go-test`, `python-check`, `go-check`, `verify-modules`, `ci-go`.
@@ -121,6 +122,7 @@ python tools/check.py
 python tests/compare_cli.py ./bin/skill-harness
 python tests/scale_cli.py test --go-binary ./bin/skill-harness
 python tests/scale_cli.py benchmark --go-binary ./bin/skill-harness
+python tests/match_quality.py --go-binary ./bin/skill-harness
 ```
 
 В Windows PowerShell без GNU Make:
@@ -139,7 +141,10 @@ python tools/check.py
 python tests/compare_cli.py .\bin\skill-harness.exe
 python tests/scale_cli.py test --go-binary .\bin\skill-harness.exe
 python tests/scale_cli.py benchmark --go-binary .\bin\skill-harness.exe
+python tests/match_quality.py --go-binary .\bin\skill-harness.exe
 ```
+
+`tests/match_quality.py` компилирует тестовый помощник на Go (`go test -c` во временный каталог), поэтому для него нужны Go и собранный CLI; цель `make python-check` остаётся без Go.
 
 Если активация `.venv` в PowerShell запрещена политикой запуска скриптов, вызывайте `.\.venv\Scripts\python.exe` напрямую вместо активации. Для Go-команд можно явно задать интерпретатор: `$env:PYTHON = (Resolve-Path .\.venv\Scripts\python.exe)`.
 
@@ -156,7 +161,7 @@ python tests/scale_cli.py benchmark --go-binary .\bin\skill-harness.exe
 Правила сборки:
 
 - Цель `build` объявлена `.PHONY` и всегда вызывает `go build`; штатный кеш Go сам определяет, что нужно перекомпилировать. Поэтому сборка корректно реагирует на изменение, добавление и удаление `*.go`, а также на изменение `go.mod`, `go.sum` и встроенных через `//go:embed` ресурсов (`tools/runner.py`, `tools/trigger_terms.txt`) без ручного списка зависимостей.
-- Все цели, использующие бинарник (`go-check`, `validate`, `conflicts`, `compare`, `report`, `test-scale`, `benchmark`), зависят от `build`. В одном последовательном вызове `make` (например, `make ci`) сборка выполняется один раз.
+- Все цели, использующие бинарник (`go-check`, `validate`, `conflicts`, `compare`, `report`, `test-scale`, `test-match-quality`, `benchmark`), зависят от `build`. В одном последовательном вызове `make` (например, `make ci`) сборка выполняется один раз.
 - Путь запуска вычисляется как абсолютный (`BIN_ABS`), поэтому переопределение `BIN=local-cli` или `BIN=out/custom/cli` работает и для сборки, и для запуска.
 - Если `bin`, путь бинарника или любой существующий родительский каталог в пути сборки является символической ссылкой, `build` останавливается с понятной ошибкой до записи файлов.
 - Go-командам в Makefile передаётся `PYTHON` с путём к `.venv`, чтобы проверка синтаксиса и запуск unittest использовали окружение проекта.
@@ -217,7 +222,8 @@ python tests/scale_cli.py benchmark --go-binary .\bin\skill-harness.exe
 - Проверки Makefile лежат в `tests/test_makefile.py`: статическая сверка целей workflow доступна всегда; `help`/`clean` требуют только `make`; интеграционные тесты сборки (`BIN`, пересборка, симлинки) выполняются в Go CLI check и пропускаются, если запущен Python-эталон или недоступны `make`/`go`. Цели `make go-check`, `make check`, `make ci` и `make ci-go` выставляют `SKILL_HARNESS_REQUIRE_MAKE=1`: в них отсутствие `make` или `go` — ошибка, а не пропуск. Вложенные тестовые `make` изолированы от переменных родительского Make (`BIN`, `VENV`, `MAKEFLAGS` и связанных), поэтому не перезаписывают проверяемый бинарник.
 - Для новых правил добавляйте как положительные, так и отрицательные случаи и проверку кодов возврата.
 - Тесты `diff` лежат в `tests/test_diff_skills.py`, временные репозитории создаёт `tests/diff_fixture.py`. Они не зависят от `.git` рабочей копии и работают из архива исходников: каждый случай делает локальный `git init` с локальной идентичностью и не меняет глобальный Git config. Если Git недоступен, интеграционные проверки помечаются пропуском, а ошибка `2` самой команды проверяется отдельно. Сценарий D12 использует `tests/scale_fixture.py` в пустом временном каталоге до `git init`. В CI с Git эти проверки обязательны.
-- Тесты `match` M01–M17 лежат в `tests/test_match_skills.py` и запускаются общим discovery (`make test`, `make check`, `make ci`) для Go и Python. Для точечного запуска: `.venv/bin/python -m unittest discover -s tests -p "test_match_skills.py"`; сравнение Go/Python и масштабные пары на 100 скиллах входят в `tests/compare_cli.py` и `make compare`. M17 использует `tests/scale_fixture.py` без Git и печатает фактическое время; жёсткого лимита времени в CI нет.
+- Тесты `match` M01–M17 и отдельные CLI-проверки R-010 лежат в `tests/test_match_skills.py` и запускаются общим discovery (`make test`, `make check`, `make ci`) для Go и Python. Для точечного запуска: `.venv/bin/python -m unittest discover -s tests -p "test_match_skills.py"`; сравнение Go/Python, включая 13 запросов R-010, и масштабные пары на 100 скиллах входят в `tests/compare_cli.py` и `make compare`. M17 использует `tests/scale_fixture.py` без Git и печатает фактическое время; жёсткого лимита времени в CI нет.
+- Оценка качества `match` и unit-тесты контроля деградации лежат в `tests/match_quality.py`, `tests/match_quality_fixture.py`, `tests/test_match_quality.py` и `match_quality_test.go`; `make test-match-quality` входит в `ci` и `ci-go`, но не в `python-check`. Baseline только читается обычным запуском; порядок пересмотра описан в разделе 15.
 
 Основная локальная проверка — `make check`: она включает Go- и Python-тесты, Go CLI check и сравнение реализаций. Для точечной отладки доступны отдельные цели `make test`, `make go-test`, `make python-check`, `make compare`. В CI те же действия выполняются через цели Makefile.
 
@@ -292,7 +298,7 @@ make conflicts
 
 `make test-scale` проверяет поведение Go CLI и Python-эталона на детерминированных синтетических коллекциях из 1, 10, 50 и 100 скиллов: контракты, регрессии, конфликты триггеров, `REVIEW`, `check`, `brief`, отчёты по масштабному журналу и обработку повреждённых данных. `make benchmark` измеряет скорость `validate --strict`, `conflicts`, `brief` и `report --json` на тех же размерах коллекций.
 
-Цель — воспроизводимая проверка масштабируемости без моделей, внешних API, кластеров и новых зависимостей. Масштабные проверки входят в `make ci` и Go-job CI через `make ci-go` / `make test-scale`; в Python-матрице они не дублируются. `make benchmark` в обязательный CI не входит.
+Цель — воспроизводимая проверка масштабируемости без моделей, внешних API, кластеров и новых зависимостей. Масштабные проверки и оценка качества `match` входят в `make ci` и Go-job CI через `make ci-go` / `make test-scale` / `make test-match-quality`; в Python-матрице они не дублируются. `make benchmark` в обязательный CI не входит.
 
 ### Устройство синтетических данных
 
@@ -318,6 +324,22 @@ make benchmark
 ### Ограничения измерений
 
 Для каждого размера и реализации выполняется прогревочный запуск на каждую команду и не менее пяти измеряемых запусков; `conflicts` дополнительно прогревается перед циклом, чтобы посчитать `REVIEW`. В отчёт выводятся медиана и максимум в миллисекундах. Генерация данных и компиляция Go в измерение не входят. В отчёте фиксируются версии Go и Python, число скиллов, триггеров, регрессий, записей журнала и `REVIEW`. Это локальные измерения на конкретной машине: жёсткие пороги времени в CI не задаются, а результаты не являются гарантией производительности на другом оборудовании.
+
+### Оценка качества match
+
+`make test-match-quality` и `python tests/match_quality.py --go-binary <CLI>` проверяют качество поиска на отдельном детерминированном наборе: 10 вымышленных сервисов × 5 задач DevOps × 2 окружения (100 контрактов) и 1000 запросов RU/EN (500/500). В наборе 600 positive (по 3 на скилл и язык: 200 exact, 200 перефразировок, 200 естественных вопросов), 200 negative (по 2 на каждую из 50 пар сервис/задача и язык: отсутствующий staging и чужое действие из области `not_for`) и 200 ambiguous (2 фразы на пару и язык без окружения, ожидается пара prod/dev). Ожидания задаются таблицей «сервис, задача, окружение» до запуска, а не вычисляются алгоритмом; фикстура проверяет уникальность id и запросов после нормализации, ссылки, размеры групп, баланс языков и валидность коллекции через обе реализации `validate --no-regress`.
+
+Обе реализации загружают контракты один раз и вызывают существующие `matchSkills`/`match_skills` для каждого запроса с `top=3`; Go-помощник `match_quality_test.go` доступен только тестовой сборке (`go test -c` во временный каталог), получает запросы без ожидаемых ответов и возвращает результаты по id. Любое расхождение Go/Python — ошибка. Дополнительно настоящие CLI обеих реализаций проверяются на 12 фиксированных представителях всех групп и языков (JSON, текст, stdin) и на `--top 1` для ambiguous: статус и `total` не меняются. Печатаются числители, знаменатели и проценты для всего набора, RU и EN; Top-1/Top-3 показываются отдельно для перефразировок и естественных вопросов, а также для 400 неточных positive. Время печатается отдельной строкой и не является порогом. Синтетические проценты не являются точностью на реальных задачах пользователя; ручные R-003/R-004/R-010/R-011 и 13 CLI-проверок примера в знаменатели не входят.
+
+`tests/data/match_quality_baseline.json` фиксирует фактическое состояние 0.5.0: `source_commit`, `fixture_version`, контрольную сумму канонически сериализованных контрактов и запросов, количества по группам/языкам, целочисленные метрики total/ru/en и компактные гарантии по id. Обычный запуск, `make ci` и `make ci-go` только читают baseline. Проверка падает при снижении Top-1/Top-3/верного однозначного выбора/верного уточнения, росте пропусков/ошибочных выборов/ложных совпадений/ложной уверенности, а также при потере правильного Top-1, Top-3, matched, no_match или ambiguous-пары по конкретному id — даже если другой случай улучшился и счётчики сравнялись. Улучшения при сохранении остальных гарантий допустимы; округлённые проценты не сравниваются. При ошибке выводятся группа, id, ожидание и полученный результат, объём ограничен.
+
+Пересмотр baseline — отдельное действие только после ревью и с объяснением причины в задаче/коммите:
+
+```bash
+python tests/match_quality.py --go-binary ./bin/skill-harness --revise-baseline
+```
+
+CI никогда не передаёт `--revise-baseline`; после исправления R-010 baseline не переписывался. Пересматривать его следует лишь при согласованном изменении фикстуры или метрик, затем проверить diff baseline и повторить `make test-match-quality`. Автономные тесты метрик и деградации на копиях данных в памяти лежат в `tests/test_match_quality.py` и не требуют Go.
 
 ### Что именно проверяется
 

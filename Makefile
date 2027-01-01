@@ -15,7 +15,7 @@ PYTHON_ABS := $(abspath $(VENV_PYTHON))
 VENV_STAMP := $(VENV)/.requirements-installed
 
 .PHONY: help setup setup-python setup-go build test validate conflicts check \
-	compare vet report test-scale benchmark ci ci-go python-check go-test go-check verify-modules clean
+	compare vet report test-scale test-match-quality benchmark ci ci-go python-check go-test go-check verify-modules clean
 
 help: ## Показать список команд
 	@printf 'Использование: make <цель>\n\nЦели:\n'
@@ -84,15 +84,18 @@ report: build ## Отчёт по журналу (JOURNAL=runs/runs.sample.jsonl)
 test-scale: build $(VENV_STAMP) ## Масштабные проверки на коллекциях 1/10/50/100 скиллов
 	"$(VENV_PYTHON)" tests/scale_cli.py test --go-binary "$(BIN_ABS)"
 
+test-match-quality: build $(VENV_STAMP) ## Качество match на 1000 синтетических запросах и baseline
+	GO="$(GO)" "$(VENV_PYTHON)" tests/match_quality.py --go-binary "$(BIN_ABS)"
+
 benchmark: build $(VENV_STAMP) ## Замеры производительности validate/conflicts/brief/report
 	"$(VENV_PYTHON)" tests/scale_cli.py benchmark --go-binary "$(BIN_ABS)"
 
 verify-modules: setup-go ## Проверить Go-модули
 	$(GO) mod verify
 
-ci: setup verify-modules vet check test-scale ## Полный набор проверок CI
+ci: setup verify-modules vet check test-scale test-match-quality ## Полный набор проверок CI
 
-ci-go: verify-modules vet go-test go-check compare test-scale ## Проверки Go-части CI после setup
+ci-go: verify-modules vet go-test go-check compare test-scale test-match-quality ## Проверки Go-части CI после setup
 
 clean: ## Удалить только известные локальные артефакты сборки
 	@if [ -L "bin" ]; then \

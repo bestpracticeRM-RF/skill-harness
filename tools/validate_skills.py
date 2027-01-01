@@ -165,7 +165,7 @@ def local_target(skill_dir, name):
     return target
 
 
-def check_contract(data, skill_dir, problems, shown, *, check_files=True):
+def check_contract(data, skill_dir, problems, shown, *, check_files=True, normalize=None):
     for key in data:
         if key not in REQUIRED + OPTIONAL:
             problems.error(shown, f"неизвестное поле контракта: {key}")
@@ -173,7 +173,7 @@ def check_contract(data, skill_dir, problems, shown, *, check_files=True):
     for key in OTHER_REQUIRED:
         if key not in data:
             problems.error(shown, f"нет обязательного поля: {key}")
-    selection = check_selection(data, problems, shown)
+    selection = check_selection(data, problems, shown, normalize=normalize)
 
     if "name" in data:
         name = data["name"]
@@ -293,7 +293,8 @@ def check_body(body, skill_dir, problems, shown):
                 problems.warn(rel(item), "ресурс не подключён ссылкой из SKILL.md")
 
 
-def check_selection(data, problems, shown):
+def check_selection(data, problems, shown, *, normalize=None):
+    normalize = normalize or (lambda phrase: " ".join(phrase.split()).casefold())
     phrases = {}
     for field in SELECTION_FIELDS:
         phrases[field] = set()
@@ -303,7 +304,7 @@ def check_selection(data, problems, shown):
         check_string_list(data, field, problems, shown)
         if isinstance(data[field], list):
             phrases[field] = {
-                " ".join(item.split()).casefold()
+                normalize(item)
                 for item in data[field] if isinstance(item, str) and item.strip()
             }
     overlap = phrases["triggers"] & phrases["not_for"]

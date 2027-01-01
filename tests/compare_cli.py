@@ -657,6 +657,477 @@ class Compatibility(unittest.TestCase):
             f"{batch_count} batches, {elapsed:.2f}s"
         )
 
+    def match_both(self, root, *args, expected=0, stdin=None):
+        commands = (
+            [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS["match"])],
+            [str(self.binary), "match"],
+        )
+        results = []
+        for prefix in commands:
+            proc = subprocess.run(
+                [*prefix, "--root", str(root), *args],
+                input=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=120,
+            )
+            self.assertEqual(proc.returncode, expected,
+                             proc.stdout.decode("utf-8", "replace")
+                             + proc.stderr.decode("utf-8", "replace"))
+            results.append(proc)
+        self.assertEqual(results[0].returncode, results[1].returncode)
+        self.assertEqual(results[0].stdout, results[1].stdout)
+        self.assertEqual(results[0].stderr, results[1].stderr)
+        return results
+
+    def test_match_compatibility(self):
+        py, go = self.match_both(
+            self.root, "--json", "проверь тег образа в рендере", expected=0
+        )
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+        self.match_both(self.root, "проверь тег образа в рендере", expected=0)
+        self.match_both(
+            self.root, "--json", "просканируй образы на уязвимости", expected=0
+        )
+        self.match_both(self.root, "--json", "-", expected=0,
+                        stdin=b"check image tag render\n")
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        skills = root / "skills"
+        skills.mkdir()
+        for name, trigger, not_for in (
+            ("blocked", "show logs container", "show logs pod prod"),
+            ("allowed", "show logs container", "other query"),
+        ):
+            directory = skills / name
+            directory.mkdir()
+            (directory / "SKILL.md").write_text(
+                fx.make_skill(name, description="unrelated text",
+                              triggers=(trigger,), not_for=(not_for,)),
+                encoding="utf-8",
+            )
+        py, go = self.match_both(root, "--json", "show logs pod", expected=0)
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+        self.match_both(root, "show logs pod", expected=0)
+        self.match_both(root, "--json", "--top", "1", "show logs pod", expected=0)
+
+        for args in (("--top", "0", "show logs"),
+                     ("--unknown", "show logs"),
+                     ("show logs", "extra")):
+            py, go = self.match_both(root, *args, expected=2)
+            self.assertEqual(py.stdout, b"")
+            self.assertEqual(py.stderr, go.stderr)
+        py, go = self.match_both(root, "--help", expected=0)
+        self.assertEqual(py.stdout, go.stdout)
+        self.assertEqual(py.stderr, b"")
+
+        missing = root / "missing"
+        py, go = self.match_both(missing, "--json", "show logs pod", expected=2)
+        self.assertEqual(py.stdout, b"")
+        self.assertEqual(py.stderr, go.stderr)
+
+        broken = skills / "broken"
+        broken.mkdir()
+        (broken / "SKILL.md").write_text(
+            fx.make_skill("broken", triggers=("show logs pod",)).replace(
+                "version: 1\n", "version: 1\nversion: 1\n", 1
+            ),
+            encoding="utf-8",
+        )
+        py, go = self.match_both(root, "--json", "show logs pod", expected=1)
+        self.assertEqual(py.stdout, b"")
+        self.assertEqual(py.stderr, go.stderr)
+
+    def test_match_scale_compatibility(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        scale_fixture.build_project(root, 100, include_tools=False)
+        started = time.monotonic()
+        runs = 0
+        for index in (1, 50, 100):
+            definition = scale_fixture._skill_definition(index)
+            name = definition["name"]
+            trigger = definition["triggers"][0]
+            py, go = self.match_both(
+                root, "--json", "--top", "100", trigger, expected=0
+            )
+            runs += 1
+            payload = json.loads(go.stdout)
+            self.assertEqual(json.loads(py.stdout), payload)
+            self.assertEqual(payload["matches"][0]["name"], name)
+            self.assertEqual(payload["matches"][0]["score"], 100)
+            py, go = self.match_both(root, "--top", "100", trigger, expected=0)
+            runs += 1
+            self.assertEqual(py.stdout, go.stdout)
+            exclusion = definition["not_for"][0]
+            py, go = self.match_both(
+                root, "--json", "--top", "100", exclusion, expected=0
+            )
+            runs += 1
+            excluded = json.loads(go.stdout)
+            self.assertNotIn(name, [m["name"] for m in excluded["matches"]])
+        self.match_both(root, "--json", "--top", "100", "zzzz qqqq xxxx", expected=0)
+        runs += 1
+        elapsed = time.monotonic() - started
+        print(f"match scale 100 compatibility: {runs} paired queries in {elapsed:.3f}s")
+
+    def test_match_review_fixes_compatibility(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+
+        def make_root(name):
+            base = root / name
+            (base / "skills").mkdir(parents=True)
+            return base
+
+        def add_skill(base, name, text=None, **kwargs):
+            directory = base / "skills" / name
+            directory.mkdir(parents=True, exist_ok=True)
+            content = text if text is not None else fx.make_skill(name, **kwargs)
+            (directory / "SKILL.md").write_bytes(content.encode("utf-8"))
+
+        f1_root = make_root("f1")
+        add_skill(f1_root, "alpha", triggers=("show logs pod",),
+                  description="unrelated text", not_for=("other query",))
+        add_skill(
+            f1_root, "bad\n",
+            fx.make_skill("bad", triggers=("show logs pod",),
+                          description="unrelated text", not_for=("other query",)
+                          ).replace("name: bad", 'name: "bad\\n"', 1),
+        )
+        for args in (("--json", "show logs pod"), ("show logs pod",)):
+            py, go = self.match_both(f1_root, *args, expected=1)
+            self.assertEqual(py.stdout, b"")
+            self.assertEqual(py.stderr, b"ERROR: \xd0\xbf\xd0\xbe\xd0\xb2\xd1\x80\xd0\xb5\xd0\xb6\xd0\xb4\xd1\x91\xd0\xbd\xd0\xbd\xd0\xb0\xd1\x8f \xd0\xba\xd0\xbe\xd0\xbb\xd0\xbb\xd0\xb5\xd0\xba\xd1\x86\xd0\xb8\xd1\x8f \xd1\x81\xd0\xba\xd0\xb8\xd0\xbb\xd0\xbb\xd0\xbe\xd0\xb2\n")
+            self.assertEqual(py.stderr, go.stderr)
+
+        if Path("/dev/full").exists():
+            f2_root = make_root("f2")
+            add_skill(f2_root, "alpha", triggers=("show logs pod",),
+                      description="unrelated text", not_for=("other query",))
+            commands = (
+                [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS["match"])],
+                [str(self.binary), "match"],
+            )
+            for args in (("show logs pod",), ("--json", "show logs pod"), ("--help",)):
+                stderr_results = []
+                for prefix in commands:
+                    with open("/dev/full", "wb") as sink:
+                        proc = subprocess.run(
+                            [*prefix, "--root", str(f2_root), *args],
+                            stdout=sink, stderr=subprocess.PIPE, timeout=120,
+                        )
+                    self.assertEqual(proc.returncode, 2)
+                    stderr_results.append(proc.stderr)
+                self.assertEqual(stderr_results[0], stderr_results[1])
+                self.assertEqual(
+                    stderr_results[1],
+                    "ERROR: ошибка записи результата\n".encode("utf-8"),
+                )
+
+        f3_root = make_root("f3")
+        add_skill(f3_root, "alpha", triggers=("show logs pod",),
+                  description="unrelated text", not_for=("other query",))
+        add_skill(f3_root, "beta", triggers=("покажи логи пода",),
+                  description="unrelated text", not_for=("other query",))
+        for char in ("\x1c", "\x1d", "\x1e", "\x1f"):
+            py, go = self.match_both(
+                f3_root, "--json", f"show{char}logs pod", expected=0
+            )
+            payload = json.loads(go.stdout)
+            self.assertEqual(json.loads(py.stdout), payload)
+            self.assertEqual(payload["status"], "ambiguous")
+            self.assertEqual(payload["total"], 2)
+        py, go = self.match_both(
+            f3_root, "--json", "-", expected=0,
+            stdin=b"show\x1elogs pod",
+        )
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+
+        if hasattr(os, "symlink"):
+            f4_root = make_root("f4")
+            add_skill(f4_root, "alpha", triggers=("show logs pod",),
+                      description="unrelated text", not_for=("other query",))
+            for name in ("z-linked", "b-linked", "a-linked"):
+                os.symlink(f4_root / "skills" / "alpha", f4_root / "skills" / name)
+            py, go = self.match_both(f4_root, "--json", "show logs pod", expected=1)
+            self.assertEqual(py.stdout, b"")
+            self.assertEqual(
+                py.stderr,
+                "ERROR: повреждённая коллекция скиллов: a-linked\n".encode("utf-8"),
+            )
+            self.assertEqual(py.stderr, go.stderr)
+
+        f5_root = make_root("f5")
+        add_skill(f5_root, "beta", triggers=("show logs pod",),
+                  description="unrelated text", not_for=("other query",))
+        add_skill(f5_root, "alpha", triggers=("show logs pod",),
+                  description="unrelated text", not_for=("other query",))
+        zeros = "0" * 4300
+        py, go = self.match_both(
+            f5_root, "--json", "--top", zeros + "1", "show logs pod", expected=0
+        )
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+        self.assertEqual(len(json.loads(go.stdout)["matches"]), 1)
+        self.assertEqual(json.loads(go.stdout)["total"], 2)
+        py, go = self.match_both(
+            f5_root, "--json", f"--top={zeros + '101'}", "show logs pod", expected=2
+        )
+        self.assertEqual(py.stdout, b"")
+        self.assertEqual(py.stderr, go.stderr)
+
+    def test_match_final_contract_compatibility(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        no_match = {
+            "schema_version": 1,
+            "status": "no_match",
+            "total": 0,
+            "matches": [],
+        }
+
+        def make_root(name):
+            base = root / name
+            (base / "skills").mkdir(parents=True)
+            return base
+
+        def add_skill(base, name, trigger, not_for):
+            directory = base / "skills" / name
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "SKILL.md").write_bytes(
+                fx.make_skill(
+                    name, description="unrelated text",
+                    triggers=(trigger,), not_for=(not_for,),
+                ).encode("utf-8")
+            )
+
+        for char in ("\x1c", "\x1d", "\x1e", "\x1f"):
+            base = make_root(f"final-{ord(char):02x}")
+            add_skill(base, "alpha", f"show{char}logs pod", "show logs pod")
+            add_skill(base, "beta", "check image tag", "other query")
+            control = f"show{char}logs pod"
+            expected = {
+                "schema_version": 1,
+                "status": "matched",
+                "total": 1,
+                "matches": [{
+                    "name": "alpha", "version": 1, "effects": "none",
+                    "score": 100, "reason": "exact_trigger",
+                }],
+            }
+            py, go = self.match_both(base, "--json", control, expected=0)
+            self.assertEqual(py.stdout, go.stdout)
+            self.assertEqual(py.stderr, b"")
+            self.assertEqual(json.loads(go.stdout), expected)
+            py, go = self.match_both(base, control, expected=0)
+            self.assertEqual(py.stdout, go.stdout)
+            py, go = self.match_both(
+                base, "--json", "-", expected=0, stdin=control.encode("utf-8")
+            )
+            self.assertEqual(py.stdout, go.stdout)
+            self.assertEqual(json.loads(go.stdout), expected)
+            py, go = self.match_both(base, "--json", "show logs pod", expected=0)
+            self.assertEqual(py.stdout, go.stdout)
+            self.assertEqual(json.loads(go.stdout), no_match)
+            py, go = self.match_both(base, "show logs pod", expected=0)
+            self.assertEqual(py.stdout, go.stdout)
+            self.assertEqual(go.stdout, b"no_match (0/0)\n")
+            py, go = self.match_both(
+                base, "--json", "-", expected=0, stdin=b"show logs pod"
+            )
+            self.assertEqual(py.stdout, go.stdout)
+            self.assertEqual(json.loads(go.stdout), no_match)
+            py, go = self.match_both(
+                base, "--json", "check image tag", expected=0
+            )
+            self.assertEqual(py.stdout, go.stdout)
+            beta = json.loads(go.stdout)
+            self.assertEqual(beta["total"], 1)
+            self.assertEqual(beta["matches"][0]["name"], "beta")
+            self.assertEqual(beta["matches"][0]["score"], 100)
+            self.assertEqual(beta["matches"][0]["reason"], "exact_trigger")
+
+        reverse = make_root("final-reverse")
+        add_skill(reverse, "alpha", "show logs pod", "show\x1elogs pod")
+        py, go = self.match_both(reverse, "--json", "show logs pod", expected=0)
+        self.assertEqual(py.stdout, go.stdout)
+        self.assertEqual(json.loads(go.stdout)["matches"][0]["name"], "alpha")
+        self.assertEqual(json.loads(go.stdout)["matches"][0]["score"], 100)
+        py, go = self.match_both(reverse, "show\x1elogs pod", expected=0)
+        self.assertEqual(py.stdout, go.stdout)
+        self.assertEqual(go.stdout, b"no_match (0/0)\n")
+        for args, stdin in (
+            (("--json", "show\x1elogs pod"), None),
+            (("--json", "-"), b"show\x1elogs pod"),
+        ):
+            py, go = self.match_both(reverse, *args, expected=0, stdin=stdin)
+            self.assertEqual(py.stdout, go.stdout)
+            self.assertEqual(json.loads(go.stdout), no_match)
+
+        for label, trigger, not_for in (
+            ("tab", "show\tlogs pod", "show logs pod"),
+            ("nbsp", "show\u00a0logs pod", "show logs pod"),
+            ("spaces", "show  logs pod", "show logs pod"),
+            ("same-control", "show\x1elogs pod", "show\x1elogs pod"),
+        ):
+            base = make_root(f"final-overlap-{label}")
+            add_skill(base, "alpha", trigger, not_for)
+            for args in (("--json", "show logs pod"), ("show logs pod",)):
+                py, go = self.match_both(base, *args, expected=1)
+                self.assertEqual(py.stdout, b"")
+                self.assertEqual(
+                    py.stderr,
+                    "ERROR: повреждённая коллекция скиллов: alpha\n".encode("utf-8"),
+                )
+                self.assertEqual(py.stderr, go.stderr)
+
+        scale_root = root / "final-scale"
+        scale_root.mkdir()
+        scale_fixture.build_project(scale_root, 100, include_tools=False)
+        add_skill(scale_root, "alpha-control", "show\x1elogs pod", "show logs pod")
+        py, go = self.match_both(
+            scale_root, "--json", "show\x1elogs pod", expected=0
+        )
+        self.assertEqual(py.stdout, go.stdout)
+        self.assertEqual(py.stderr, b"")
+        payload = json.loads(go.stdout)
+        self.assertEqual(payload["matches"][0]["name"], "alpha-control")
+        self.assertEqual(payload["matches"][0]["score"], 100)
+        self.assertEqual(payload["matches"][0]["reason"], "exact_trigger")
+
+    def test_match_final_output_pipeline_compatibility(self):
+        if os.name != "posix":
+            self.skipTest("Системный сценарий pipe/stdout пропущен вне POSIX")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        skills = root / "skills"
+        skills.mkdir()
+        alpha = skills / "alpha"
+        alpha.mkdir()
+        (alpha / "SKILL.md").write_bytes(
+            fx.make_skill(
+                "alpha", description="unrelated text",
+                triggers=("show logs pod",), not_for=("other query",),
+            ).encode("utf-8")
+        )
+        commands = (
+            [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS["match"])],
+            [str(self.binary), "match"],
+        )
+        expected_line = "ERROR: ошибка записи результата\n".encode("utf-8")
+        modes = (
+            ("show logs pod",),
+            ("--json", "show logs pod"),
+            ("--help",),
+        )
+        for args in modes:
+            results = []
+            for prefix in commands:
+                with self.subTest(pipe=args, language=prefix[0]):
+                    read_fd, write_fd = os.pipe()
+                    os.close(read_fd)
+                    try:
+                        proc = subprocess.run(
+                            [*prefix, "--root", str(root), *args],
+                            stdout=write_fd, stderr=subprocess.PIPE, timeout=60,
+                        )
+                    finally:
+                        os.close(write_fd)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stderr, expected_line)
+                results.append(proc.stderr)
+            self.assertEqual(results[0], results[1])
+
+            with self.subTest(python_closed=args):
+                proc = subprocess.run(
+                    [*commands[0], "--root", str(root), *args],
+                    stderr=subprocess.PIPE, timeout=60,
+                    preexec_fn=lambda: os.close(1),
+                )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stderr, expected_line)
+                self.assertNotIn(b"Traceback", proc.stderr)
+                self.assertNotIn(b"Exception ignored", proc.stderr)
+
+            with self.subTest(go_closed=args):
+                proc = subprocess.run(
+                    [*commands[1], "--root", str(root), *args],
+                    stderr=subprocess.PIPE, timeout=60,
+                    preexec_fn=lambda: os.close(1),
+                )
+                self.assertTrue(
+                    (proc.returncode == 0 and proc.stderr == b"")
+                    or (proc.returncode == 2 and proc.stderr == expected_line),
+                    (proc.returncode, proc.stderr),
+                )
+
+    def test_match_final_output_fd_compatibility(self):
+        if os.name != "posix":
+            self.skipTest("Системный сценарий stdout пропущен вне POSIX")
+        if not Path("/dev/null").exists():
+            self.skipTest("Нет /dev/null: системный сценарий stdout пропущен")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        skills = root / "skills"
+        skills.mkdir()
+        alpha = skills / "alpha"
+        alpha.mkdir()
+        (alpha / "SKILL.md").write_bytes(
+            fx.make_skill(
+                "alpha", description="unrelated text",
+                triggers=("show logs pod",), not_for=("other query",),
+            ).encode("utf-8")
+        )
+        commands = (
+            [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS["match"])],
+            [str(self.binary), "match"],
+        )
+        expected_line = "ERROR: ошибка записи результата\n".encode("utf-8")
+        modes = (
+            ("show logs pod",),
+            ("--json", "show logs pod"),
+            ("--help",),
+        )
+        for args in modes:
+            captured = []
+            for prefix in commands:
+                with self.subTest(readonly=args, language=prefix[0]):
+                    with open("/dev/null", "rb") as sink:
+                        proc = subprocess.run(
+                            [*prefix, "--root", str(root), *args],
+                            stdout=sink, stderr=subprocess.PIPE, timeout=60,
+                        )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stderr, expected_line)
+                self.assertNotIn(b"Traceback", proc.stderr)
+                self.assertNotIn(b"Exception ignored", proc.stderr)
+
+                with self.subTest(devnull=args, language=prefix[0]):
+                    with open("/dev/null", "wb") as sink:
+                        proc = subprocess.run(
+                            [*prefix, "--root", str(root), *args],
+                            stdout=sink, stderr=subprocess.PIPE, timeout=60,
+                        )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stderr, b"")
+
+                with self.subTest(captured=args, language=prefix[0]):
+                    proc = subprocess.run(
+                        [*prefix, "--root", str(root), *args],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+                    )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stderr, b"")
+                captured.append(proc.stdout)
+            self.assertEqual(captured[0], captured[1])
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

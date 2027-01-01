@@ -298,9 +298,11 @@ class ValidatorTests(unittest.TestCase):
         self.assert_error(self.conflicts(), "YAML")
 
     def test_triggers_and_not_for(self):
-        self.write(self.original.replace(
-            'triggers:\n  - "проверь тег образа в рендере"\n  - "в рендере остался latest"\n',
+        self.write(re.sub(
+            r"triggers:\n(?:  - [^\n]*\n)+",
             "triggers: []\n",
+            self.original,
+            count=1,
         ))
         self.assert_error(self.validate(), "поле triggers")
         for phrase in ('"проверь тег образа в рендере"', '"  ПРОВЕРЬ   тег образа в рендере  "'):

@@ -280,6 +280,19 @@ class ValidatorTests(unittest.TestCase):
             proc.stdout,
         )
 
+    def test_events_forms_review_hint_without_exact_conflict(self):
+        self.add_skill("events-a", ["события kubernetes"], ["запрос"])
+        self.add_skill("events-b", ["событиями kubernetes"], ["запрос"])
+        for proc in (self.conflicts(), self.validate("--strict")):
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertNotIn("общий триггер", proc.stdout)
+            self.assertIn("REVIEW ", proc.stdout)
+            self.assertIn(
+                "похожие триггеры (100%) — events-a «события kubernetes», "
+                "events-b «событиями kubernetes»",
+                proc.stdout,
+            )
+
     def test_exact_conflict_is_not_repeated_as_review(self):
         self.add_skill("alpha", ["покажи логи пода", "проверь статус сервиса"], ["запрос"])
         self.add_skill("beta", [" ПОКАЖИ  логи пода ", "check service status"], ["запрос"])

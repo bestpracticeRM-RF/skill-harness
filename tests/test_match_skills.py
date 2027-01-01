@@ -1187,6 +1187,49 @@ class MatchTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(proc.stderr, b"")
 
+    def test_events_russian_forms_and_exact_priority(self):
+        self.write_skill(
+            "events", "события kubernetes", not_for=("other query",),
+            description="unrelated text",
+        )
+        for query in ("события kubernetes", "СОБЫТИЯ  KUBERNETES"):
+            with self.subTest(exact=query):
+                self.assert_success(
+                    ["--json", query],
+                    result("matched", 1, [
+                        item("events", 100, "exact_trigger"),
+                    ]),
+                )
+        for query in (
+            "событие kubernetes",
+            "событию kubernetes",
+            "событием kubernetes",
+            "событии kubernetes",
+            "событиям kubernetes",
+            "событиях kubernetes",
+            "событие k8s",
+            "событию k8s",
+            "событием k8s",
+            "событии k8s",
+            "событиям k8s",
+            "событиях k8s",
+            "СОБЫТИЯМИ K8S",
+        ):
+            with self.subTest(similar=query):
+                self.assert_success(
+                    ["--json", query],
+                    result("matched", 1, [
+                        item("events", 99, "similar_trigger"),
+                    ]),
+                )
+        self.assert_success(
+            ["--json", "-"],
+            result("matched", 1, [
+                item("events", 99, "similar_trigger"),
+            ]),
+            stdin="событиями kubernetes".encode("utf-8"),
+        )
+
     def test_m17_hundred_synthetic_skills(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -226,6 +226,19 @@ class MatchQualityMetricsTests(unittest.TestCase):
         self.assertTrue(any("positive p2" in line for line in failures), failures)
         self.assertTrue(any("top1" in line for line in failures), failures)
 
+        truncated = json.loads(json.dumps(baseline))
+        del truncated["guarantees"]["p2"]
+        integrity = quality.detect_regressions(
+            truncated, metrics, outcomes, after,
+            {case["id"]: case for case in cases},
+        )
+        self.assertTrue(integrity)
+        self.assertTrue(
+            any("positive_top1" in line or "p2" in line for line in integrity),
+            integrity,
+        )
+        self.assert_invalid_baseline(truncated, cases, "test-hash", "positive_top1")
+
     def test_required_degradation_kinds(self):
         scenarios = (
             (
@@ -281,6 +294,17 @@ class MatchQualityMetricsTests(unittest.TestCase):
                 )
                 self.assertTrue(any("c1" in line for line in failures), failures)
 
+    def assert_invalid_baseline(self, payload, cases, fixture_hash, fragment):
+        counts = quality.case_counts(cases)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline.json"
+            path.write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            )
+            with self.assertRaises(quality.QualityError) as context:
+                quality.load_baseline(path, fixture_hash, counts, cases)
+        self.assertIn(fragment, str(context.exception))
+
     def test_baseline_file_health(self):
         cases = [make_case("p1", "ru", "positive_exact", ["a"])]
         results = {"p1": make_result("matched", ["a"])}
@@ -292,17 +316,17 @@ class MatchQualityMetricsTests(unittest.TestCase):
                 json.dumps(payload, ensure_ascii=False), encoding="utf-8"
             )
             self.assertEqual(
-                quality.load_baseline(path, "test-hash", counts), payload
+                quality.load_baseline(path, "test-hash", counts, cases), payload
             )
 
             missing = Path(tmp) / "missing.json"
             with self.assertRaisesRegex(quality.QualityError, "не найден"):
-                quality.load_baseline(missing, "test-hash", counts)
+                quality.load_baseline(missing, "test-hash", counts, cases)
 
             broken = Path(tmp) / "broken.json"
             broken.write_text("{not json", encoding="utf-8")
             with self.assertRaisesRegex(quality.QualityError, "повреждён"):
-                quality.load_baseline(broken, "test-hash", counts)
+                quality.load_baseline(broken, "test-hash", counts, cases)
 
             for mutate, fragment in (
                 (lambda item: item.update(schema=2), "schema"),
@@ -319,7 +343,7 @@ class MatchQualityMetricsTests(unittest.TestCase):
                     json.dumps(data, ensure_ascii=False), encoding="utf-8"
                 )
                 with self.assertRaisesRegex(quality.QualityError, fragment):
-                    quality.load_baseline(target, "test-hash", counts)
+                    quality.load_baseline(target, "test-hash", counts, cases)
 
             metrics, outcomes = quality.evaluate_cases(cases, results)
             for guarantees in (
@@ -333,6 +357,249 @@ class MatchQualityMetricsTests(unittest.TestCase):
                     {case["id"]: case for case in cases},
                 )
                 self.assertTrue(failures)
+
+    def test_baseline_internal_consistency_is_validated(self):
+        cases = [
+            make_case("p1", "ru", "positive_exact", ["a"]),
+            make_case("p2", "en", "positive_exact", ["b"]),
+            make_case("n1", "ru", "negative_staging", []),
+            make_case("a1", "ru", "ambiguous", ["a", "b"]),
+        ]
+        results = {
+            "p1": make_result("matched", ["a"]),
+            "p2": make_result("matched", ["b"]),
+            "n1": make_result("no_match", []),
+            "a1": make_result("ambiguous", ["a", "b"]),
+        }
+        payload = baseline_for(cases, results)
+        self.assertEqual(payload["guarantees"], {
+            "a1": "a", "n1": "e", "p1": "111", "p2": "111",
+        })
+        for label, mutate, fragment in (
+            ("no-source", lambda d: d.pop("source_commit"), "source_commit"),
+            (
+                "wrong-source",
+                lambda d: d.update(source_commit="0" * 40),
+                "source_commit",
+            ),
+            ("no-cli", lambda d: d.pop("cli_version"), "cli_version"),
+            (
+                "wrong-cli",
+                lambda d: d.update(cli_version="0.5.0-other"),
+                "cli_version",
+            ),
+            (
+                "bool-metric",
+                lambda d: d["metrics"]["total"].update(positive_top1=True),
+                "metrics.total.positive_top1",
+            ),
+            (
+                "negative-metric",
+                lambda d: d["metrics"]["ru"].update(positive_top1=-1),
+                "metrics.ru.positive_top1",
+            ),
+            (
+                "range-metric",
+                lambda d: d["metrics"]["total"].update(positive_miss=999),
+                "metrics.total.positive_miss",
+            ),
+            (
+                "denominator",
+                lambda d: d["metrics"]["en"].update(exact_total=5),
+                "exact_total",
+            ),
+            (
+                "missing-metric",
+                lambda d: d["metrics"]["ru"].pop("positive_top3"),
+                "positive_top3",
+            ),
+            (
+                "total-sum",
+                lambda d: d["metrics"]["total"].update(positive_top1=1),
+                "positive_top1",
+            ),
+            (
+                "missing-guarantee",
+                lambda d: d["guarantees"].pop("p1"),
+                "positive_top1",
+            ),
+            (
+                "empty-guarantees",
+                lambda d: d.update(guarantees={}),
+                "positive_top3",
+            ),
+            (
+                "impossible-code",
+                lambda d: d["guarantees"].update(p1="100"),
+                "p1",
+            ),
+            (
+                "zero-code",
+                lambda d: d["guarantees"].update(p1="000"),
+                "p1",
+            ),
+            (
+                "wrong-group-code",
+                lambda d: d["guarantees"].update(n1="111"),
+                "n1",
+            ),
+            (
+                "unknown-id",
+                lambda d: d["guarantees"].update(no_such_id="111"),
+                "no_such_id",
+            ),
+            (
+                "negative-empty-count",
+                lambda d: d["guarantees"].pop("n1"),
+                "negative",
+            ),
+            (
+                "ambiguous-count",
+                lambda d: d["guarantees"].pop("a1"),
+                "ambiguous_correct",
+            ),
+        ):
+            with self.subTest(case=label):
+                data = json.loads(json.dumps(payload))
+                mutate(data)
+                self.assert_invalid_baseline(
+                    data, cases, "test-hash", fragment
+                )
+
+    def test_real_baseline_copy_rejects_one_removed_guarantee(self):
+        baseline = json.loads(
+            quality.BASELINE_PATH.read_text(encoding="utf-8")
+        )
+        cases = fixture.build_cases()
+        counts = quality.case_counts(cases)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline.json"
+            path.write_text(
+                json.dumps(baseline, ensure_ascii=False), encoding="utf-8"
+            )
+            self.assertEqual(
+                quality.load_baseline(
+                    path, baseline["fixture_sha256"], counts, cases
+                ),
+                baseline,
+            )
+            removed = json.loads(json.dumps(baseline))
+            removed["guarantees"].pop(
+                "pos-ru-brimwold-cert-check-dev-natural"
+            )
+            path.write_text(
+                json.dumps(removed, ensure_ascii=False), encoding="utf-8"
+            )
+            with self.assertRaises(quality.QualityError) as context:
+                quality.load_baseline(
+                    path, baseline["fixture_sha256"], counts, cases
+                )
+        self.assertIn("positive_top1", str(context.exception))
+
+    def test_empty_guarantees_and_improvement_are_allowed(self):
+        cases = [
+            make_case("p1", "ru", "positive_exact", ["a"]),
+            make_case("n1", "ru", "negative_staging", []),
+            make_case("a1", "ru", "ambiguous", ["a", "b"]),
+        ]
+        results = {
+            "p1": make_result("no_match", []),
+            "n1": make_result("matched", ["a"]),
+            "a1": make_result("matched", ["a"]),
+        }
+        payload = baseline_for(cases, results)
+        self.assertEqual(payload["guarantees"], {})
+        counts = quality.case_counts(cases)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline.json"
+            path.write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            )
+            self.assertEqual(
+                quality.load_baseline(path, "test-hash", counts, cases),
+                payload,
+            )
+        metrics, outcomes = quality.evaluate_cases(cases, results)
+        cases_by_id = {case["id"]: case for case in cases}
+        self.assertEqual(
+            quality.detect_regressions(
+                payload, metrics, outcomes, results, cases_by_id
+            ),
+            [],
+        )
+        improved = {
+            "p1": make_result("matched", ["a"]),
+            "n1": make_result("no_match", []),
+            "a1": make_result("ambiguous", ["a", "b"]),
+        }
+        improved_metrics, improved_outcomes = quality.evaluate_cases(
+            cases, improved
+        )
+        self.assertEqual(
+            quality.detect_regressions(
+                payload, improved_metrics, improved_outcomes, improved,
+                cases_by_id,
+            ),
+            [],
+        )
+
+    def test_sparse_baseline_is_valid_and_improvement_is_allowed(self):
+        cases = [
+            make_case("p1", "ru", "positive_exact", ["a"]),
+            make_case("p2", "ru", "positive_paraphrase", ["b"]),
+            make_case("p3", "ru", "positive_natural", ["c"]),
+            make_case("p4", "ru", "positive_natural", ["d"]),
+            make_case("n1", "ru", "negative_staging", []),
+            make_case("n2", "ru", "negative_action", []),
+            make_case("a1", "ru", "ambiguous", ["a", "b"]),
+            make_case("a2", "ru", "ambiguous", ["a", "b"]),
+        ]
+        results = {
+            "p1": make_result("matched", ["a"]),
+            "p2": make_result("ambiguous", ["b", "x"]),
+            "p3": make_result("ambiguous", ["x", "c"]),
+            "p4": make_result("no_match", []),
+            "n1": make_result("no_match", []),
+            "n2": make_result("matched", ["a"]),
+            "a1": make_result("ambiguous", ["b", "a"]),
+            "a2": make_result("matched", ["a"]),
+        }
+        payload = baseline_for(cases, results)
+        self.assertEqual(payload["guarantees"], {
+            "a1": "a", "n1": "e", "p1": "111", "p2": "110", "p3": "010",
+        })
+        counts = quality.case_counts(cases)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline.json"
+            path.write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            )
+            self.assertEqual(
+                quality.load_baseline(path, "test-hash", counts, cases),
+                payload,
+            )
+        metrics, outcomes = quality.evaluate_cases(cases, results)
+        cases_by_id = {case["id"]: case for case in cases}
+        self.assertEqual(
+            quality.detect_regressions(
+                payload, metrics, outcomes, results, cases_by_id
+            ),
+            [],
+        )
+        improved = dict(results)
+        improved["p4"] = make_result("matched", ["d"])
+        improved["n2"] = make_result("no_match", [])
+        improved["a2"] = make_result("ambiguous", ["a", "b"])
+        improved_metrics, improved_outcomes = quality.evaluate_cases(
+            cases, improved
+        )
+        self.assertEqual(
+            quality.detect_regressions(
+                payload, improved_metrics, improved_outcomes, improved,
+                cases_by_id,
+            ),
+            [],
+        )
 
     def test_makefile_target_wiring(self):
         text = (quality.ROOT / "Makefile").read_text(encoding="utf-8")

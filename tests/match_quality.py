@@ -56,6 +56,34 @@ DENOMINATOR_FIELDS = (
     "natural_total",
     "inexact_total",
 )
+METRIC_FIELDS = (
+    "positive_total",
+    "positive_top1",
+    "positive_top3",
+    "positive_matched",
+    "positive_miss",
+    "positive_wrong",
+    "negative_total",
+    "negative_false_match",
+    "ambiguous_total",
+    "ambiguous_correct",
+    "ambiguous_false_confidence",
+    "exact_total",
+    "exact_top1",
+    "exact_top3",
+    "paraphrase_total",
+    "paraphrase_top1",
+    "paraphrase_top3",
+    "natural_total",
+    "natural_top1",
+    "natural_top3",
+    "inexact_total",
+    "inexact_top1",
+    "inexact_top3",
+)
+POSITIVE_GUARANTEE_CODES = ("010", "110", "111")
+
+
 class QualityError(Exception):
     pass
 
@@ -386,6 +414,256 @@ def spot_check_cli(root, cases, batch_results, go_binary):
         raise QualityError(format_failures(failures))
 
 
+def baseline_expected_denominators(cases_by_id):
+    scopes = {
+        "total": list(cases_by_id.values()),
+        "ru": [case for case in cases_by_id.values() if case["lang"] == "ru"],
+        "en": [case for case in cases_by_id.values() if case["lang"] == "en"],
+    }
+    expected = {}
+    for scope, subset in scopes.items():
+        counts = {field: 0 for field in DENOMINATOR_FIELDS}
+        for case in subset:
+            group = fixture.group_of(case["kind"])
+            counts[group + "_total"] += 1
+            if group == "positive":
+                subtype = case["kind"].removeprefix("positive_")
+                counts[subtype + "_total"] += 1
+                if subtype in ("paraphrase", "natural"):
+                    counts["inexact_total"] += 1
+        expected[scope] = counts
+    return expected
+
+
+def validate_baseline_consistency(baseline, cases_by_id):
+    failures = []
+    if not isinstance(baseline, dict):
+        return ["baseline повреждён: ожидался объект"]
+    if baseline.get("source_commit") != BASELINE_COMMIT:
+        failures.append(
+            f"baseline несовместим: source_commit должен быть {BASELINE_COMMIT}"
+        )
+    if baseline.get("cli_version") != BASELINE_CLI_VERSION:
+        failures.append(
+            f"baseline несовместим: cli_version должен быть {BASELINE_CLI_VERSION}"
+        )
+    expected_denominators = baseline_expected_denominators(cases_by_id)
+    metrics = baseline.get("metrics")
+    parsed = {}
+    if not isinstance(metrics, dict):
+        failures.append("baseline повреждён: нет метрик total/ru/en")
+    else:
+        for scope in ("total", "ru", "en"):
+            scope_data = metrics.get(scope)
+            if not isinstance(scope_data, dict):
+                failures.append(f"baseline повреждён: нет метрик {scope}")
+                continue
+            for field in METRIC_FIELDS:
+                if field not in scope_data:
+                    failures.append(
+                        f"baseline повреждён: metrics.{scope}.{field} отсутствует"
+                    )
+                    continue
+                value = scope_data[field]
+                if not isinstance(value, int) or isinstance(value, bool):
+                    failures.append(
+                        f"baseline повреждён: metrics.{scope}.{field} "
+                        "должен быть целым числом без bool"
+                    )
+                    continue
+                if value < 0:
+                    failures.append(
+                        f"baseline повреждён: metrics.{scope}.{field} "
+                        f"отрицательный ({value})"
+                    )
+                    continue
+                if field in DENOMINATOR_FIELDS:
+                    expected = expected_denominators[scope][field]
+                    if value != expected:
+                        failures.append(
+                            f"baseline повреждён: metrics.{scope}.{field} "
+                            f"знаменатель {value} != {expected}"
+                        )
+                parsed[(scope, field)] = value
+            for field in sorted(set(scope_data) - set(METRIC_FIELDS)):
+                failures.append(
+                    f"baseline повреждён: metrics.{scope}.{field} лишнее поле"
+                )
+        ranges = (
+            ("positive_top1", "positive_total"),
+            ("positive_top3", "positive_total"),
+            ("positive_matched", "positive_total"),
+            ("positive_miss", "positive_total"),
+            ("positive_wrong", "positive_total"),
+            ("negative_false_match", "negative_total"),
+            ("ambiguous_correct", "ambiguous_total"),
+            ("ambiguous_false_confidence", "ambiguous_total"),
+            ("exact_top1", "exact_total"),
+            ("exact_top3", "exact_total"),
+            ("paraphrase_top1", "paraphrase_total"),
+            ("paraphrase_top3", "paraphrase_total"),
+            ("natural_top1", "natural_total"),
+            ("natural_top3", "natural_total"),
+            ("inexact_top1", "inexact_total"),
+            ("inexact_top3", "inexact_total"),
+        )
+        ordering = (
+            ("positive_matched", "positive_top1"),
+            ("positive_top1", "positive_top3"),
+            ("exact_top1", "exact_top3"),
+            ("paraphrase_top1", "paraphrase_top3"),
+            ("natural_top1", "natural_top3"),
+            ("inexact_top1", "inexact_top3"),
+        )
+        for scope in ("total", "ru", "en"):
+            for field, denominator in ranges:
+                value = parsed.get((scope, field))
+                limit = parsed.get((scope, denominator))
+                if value is not None and limit is not None and value > limit:
+                    failures.append(
+                        f"baseline повреждён: metrics.{scope}.{field}={value} "
+                        f"вне диапазона 0..{denominator}={limit}"
+                    )
+            for small, big in ordering:
+                left = parsed.get((scope, small))
+                right = parsed.get((scope, big))
+                if left is not None and right is not None and left > right:
+                    failures.append(
+                        f"baseline повреждён: metrics.{scope}.{small}={left} "
+                        f"больше {big}={right}"
+                    )
+            for sum_fields, denominator in (
+                (("positive_miss", "positive_wrong"), "positive_total"),
+                (("ambiguous_correct", "ambiguous_false_confidence"), "ambiguous_total"),
+            ):
+                values = [parsed.get((scope, field)) for field in sum_fields]
+                limit = parsed.get((scope, denominator))
+                if all(value is not None for value in values) and limit is not None:
+                    if sum(values) > limit:
+                        failures.append(
+                            f"baseline повреждён: metrics.{scope} сумма "
+                            f"{'+'.join(sum_fields)} больше {denominator}={limit}"
+                        )
+        for field in METRIC_FIELDS:
+            values = [
+                parsed.get((scope, field))
+                for scope in ("total", "ru", "en")
+            ]
+            if all(value is not None for value in values):
+                total, ru, en = values
+                if total != ru + en:
+                    failures.append(
+                        f"baseline повреждён: metrics.total.{field}={total} "
+                        f"!= ru+en ({ru}+{en})"
+                    )
+    guarantees = baseline.get("guarantees")
+    if not isinstance(guarantees, dict):
+        failures.append("baseline повреждён: нет данных гарантий по id")
+        return failures
+    derived_fields = (
+        "positive_top1",
+        "positive_top3",
+        "positive_matched",
+        "exact_top1",
+        "exact_top3",
+        "paraphrase_top1",
+        "paraphrase_top3",
+        "natural_top1",
+        "natural_top3",
+        "inexact_top1",
+        "inexact_top3",
+        "negative_empty",
+        "ambiguous_correct",
+    )
+    derived = {
+        scope: {field: 0 for field in derived_fields}
+        for scope in ("total", "ru", "en")
+    }
+    for case_id, code in guarantees.items():
+        case = cases_by_id.get(case_id)
+        if case is None:
+            failures.append(
+                f"baseline несовместим: guarantees содержит неизвестный id {case_id}"
+            )
+            continue
+        group = fixture.group_of(case["kind"])
+        if group == "positive":
+            if not isinstance(code, str) or code not in POSITIVE_GUARANTEE_CODES:
+                failures.append(
+                    f"baseline повреждён: guarantees[{case_id}] код {code!r} "
+                    "недопустим для positive"
+                )
+                continue
+            subtype = case["kind"].removeprefix("positive_")
+            for scope in ("total", case["lang"]):
+                bucket = derived[scope]
+                if code[0] == "1":
+                    bucket["positive_top1"] += 1
+                    if subtype in ("exact", "paraphrase", "natural"):
+                        bucket[subtype + "_top1"] += 1
+                    if subtype in ("paraphrase", "natural"):
+                        bucket["inexact_top1"] += 1
+                if code[1] == "1":
+                    bucket["positive_top3"] += 1
+                    if subtype in ("exact", "paraphrase", "natural"):
+                        bucket[subtype + "_top3"] += 1
+                    if subtype in ("paraphrase", "natural"):
+                        bucket["inexact_top3"] += 1
+                if code[2] == "1":
+                    bucket["positive_matched"] += 1
+        elif group == "negative":
+            if code != "e":
+                failures.append(
+                    f"baseline повреждён: guarantees[{case_id}] код {code!r} "
+                    "недопустим для negative"
+                )
+                continue
+            for scope in ("total", case["lang"]):
+                derived[scope]["negative_empty"] += 1
+        else:
+            if code != "a":
+                failures.append(
+                    f"baseline повреждён: guarantees[{case_id}] код {code!r} "
+                    "недопустим для ambiguous"
+                )
+                continue
+            for scope in ("total", case["lang"]):
+                derived[scope]["ambiguous_correct"] += 1
+    for scope in ("total", "ru", "en"):
+        for field in derived_fields[:-2]:
+            baseline_value = parsed.get((scope, field))
+            if (
+                baseline_value is not None
+                and baseline_value != derived[scope][field]
+            ):
+                failures.append(
+                    f"baseline повреждён: metrics.{scope}.{field}="
+                    f"{baseline_value} не согласован с guarantees "
+                    f"({derived[scope][field]})"
+                )
+        negative_total = parsed.get((scope, "negative_total"))
+        negative_false = parsed.get((scope, "negative_false_match"))
+        if negative_total is not None and negative_false is not None:
+            expected = negative_total - negative_false
+            if derived[scope]["negative_empty"] != expected:
+                failures.append(
+                    f"baseline повреждён: guarantees.negative_empty {scope}="
+                    f"{derived[scope]['negative_empty']} != negative_total - "
+                    f"negative_false_match = {expected}"
+                )
+        ambiguous_correct = parsed.get((scope, "ambiguous_correct"))
+        if (
+            ambiguous_correct is not None
+            and derived[scope]["ambiguous_correct"] != ambiguous_correct
+        ):
+            failures.append(
+                f"baseline повреждён: guarantees.ambiguous_correct {scope}="
+                f"{derived[scope]['ambiguous_correct']} != "
+                f"ambiguous_correct={ambiguous_correct}"
+            )
+    return failures
+
+
 def make_baseline(metrics, outcomes, fixture_hash, counts):
     guarantees = {}
     for case_id, outcome in sorted(outcomes.items()):
@@ -413,7 +691,7 @@ def make_baseline(metrics, outcomes, fixture_hash, counts):
     }
 
 
-def load_baseline(path, fixture_hash, counts):
+def load_baseline(path, fixture_hash, counts, cases):
     path = Path(path)
     if not path.exists():
         raise QualityError(
@@ -445,10 +723,18 @@ def load_baseline(path, fixture_hash, counts):
     guarantees = baseline.get("guarantees")
     if not isinstance(guarantees, dict):
         raise QualityError("baseline повреждён: нет данных гарантий по id")
+    integrity = validate_baseline_consistency(
+        baseline, {case["id"]: case for case in cases}
+    )
+    if integrity:
+        raise QualityError(format_failures(integrity))
     return baseline
 
 
 def detect_regressions(baseline, metrics, outcomes, results_by_id, cases_by_id):
+    integrity = validate_baseline_consistency(baseline, cases_by_id)
+    if integrity:
+        return integrity
     failures = []
     for scope in ("total", "ru", "en"):
         base = baseline.get("metrics", {}).get(scope)
@@ -585,7 +871,7 @@ def run_quality(go_binary, baseline_path=BASELINE_PATH, revise_baseline=False):
             )
             lines = [f"baseline пересмотрен: {path}"]
         else:
-            baseline = load_baseline(baseline_path, fixture_hash, counts)
+            baseline = load_baseline(baseline_path, fixture_hash, counts, cases)
             failures = detect_regressions(
                 baseline,
                 metrics,

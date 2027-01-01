@@ -106,7 +106,11 @@ func parseMatchTop(value string) (int, error) {
 			return 0, matchErr("неверные аргументы")
 		}
 	}
-	number, err := strconv.Atoi(value)
+	significant := strings.TrimLeft(value, "0")
+	if significant == "" || len(significant) > 3 {
+		return 0, matchErr("неверные аргументы")
+	}
+	number, err := strconv.Atoi(significant)
 	if err != nil || number < 1 || number > matchMaxTop {
 		return 0, matchErr("неверные аргументы")
 	}
@@ -439,6 +443,14 @@ func renderMatchText(result matchResult) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
+func writeMatchStdout(output string) int {
+	if _, err := os.Stdout.WriteString(output); err != nil {
+		fmt.Fprintln(os.Stderr, "ERROR: ошибка записи результата")
+		return 2
+	}
+	return 0
+}
+
 func (p paths) matchCommand(args []string) int {
 	options, err := parseMatchArgs(args, p.root)
 	if err != nil {
@@ -450,8 +462,7 @@ func (p paths) matchCommand(args []string) int {
 		return 2
 	}
 	if options.help {
-		fmt.Print(matchUsage)
-		return 0
+		return writeMatchStdout(matchUsage)
 	}
 	root, err := filepath.Abs(options.root)
 	if err != nil {
@@ -480,14 +491,15 @@ func (p paths) matchCommand(args []string) int {
 	}
 	result := matchSkills(skills, query, options.top)
 	if options.asJSON {
-		encoder := json.NewEncoder(os.Stdout)
+		var output strings.Builder
+		encoder := json.NewEncoder(&output)
 		encoder.SetIndent("", "  ")
 		encoder.SetEscapeHTML(false)
 		if err := encoder.Encode(result); err != nil {
+			fmt.Fprintln(os.Stderr, "ERROR: внутренняя ошибка")
 			return 2
 		}
-	} else {
-		fmt.Print(renderMatchText(result))
+		return writeMatchStdout(output.String())
 	}
-	return 0
+	return writeMatchStdout(renderMatchText(result))
 }

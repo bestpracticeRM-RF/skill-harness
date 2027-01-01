@@ -648,6 +648,207 @@ class MatchTests(unittest.TestCase):
         self.assertIn("--top", proc.stdout)
         self.assertEqual(proc.stderr, "")
 
+    def test_f1_skill_name_trailing_lf(self):
+        import yaml
+        self.write_skill("alpha", "show logs pod")
+        bad_dir = self.skills / "bad\n"
+        bad_dir.mkdir()
+        text = fx.make_skill("bad", triggers=("show logs pod",)).replace(
+            "name: bad", 'name: "bad\\n"', 1
+        )
+        (bad_dir / "SKILL.md").write_bytes(text.encode("utf-8"))
+        front = text.split("---", 2)[1]
+        self.assertEqual(yaml.safe_load(front)["name"], bad_dir.name)
+        for args in (["show logs pod"], ["--json", "show logs pod"]):
+            code, stdout, stderr = run_match(self.root, args)
+            self.assertEqual(code, 1, stdout + stderr)
+            self.assertEqual(stdout, "")
+            self.assertEqual(stderr, "ERROR: повреждённая коллекция скиллов\n")
+            self.assertNotIn("bad\n", stderr)
+
+    def test_f2_output_write_errors(self):
+        full = Path("/dev/full")
+        if not full.exists():
+            self.skipTest("Нет /dev/full: системный сценарий ошибки записи пропущен")
+        self.write_skill("alpha", "show logs pod")
+        for args in (["show logs pod"], ["--json", "show logs pod"], ["--help"]):
+            with self.subTest(args=args):
+                command = [*match_prefix(), "--root", str(self.root), *args]
+                with open("/dev/full", "wb") as sink:
+                    proc = subprocess.run(
+                        command, stdout=sink, stderr=subprocess.PIPE, timeout=120
+                    )
+                self.assertEqual(proc.returncode, 2, proc.stderr.decode("utf-8", "replace"))
+                self.assertEqual(
+                    proc.stderr.decode("utf-8", "replace"),
+                    "ERROR: ошибка записи результата\n",
+                )
+        code, stdout, stderr = run_match(self.root, ["--json", "show logs pod"])
+        self.assertEqual(code, 0, stdout + stderr)
+        self.assertEqual(stderr, "")
+
+    def test_f3_control_separators_normalization(self):
+        self.write_skill("alpha", "show logs pod")
+        self.write_skill("beta", "покажи логи пода")
+        expected_ambiguous = result("ambiguous", 2, [
+            item("alpha", 99, "similar_trigger"),
+            item("beta", 99, "similar_trigger"),
+        ])
+        for char in ("\x1c", "\x1d", "\x1e", "\x1f"):
+            with self.subTest(separator=char):
+                query = f"show{char}logs pod"
+                self.assert_success(["--json", query], expected_ambiguous)
+                self.assert_success(
+                    ["--json", "-"], expected_ambiguous,
+                    stdin=query.encode("utf-8"),
+                )
+                self.assert_success(
+                    ["--json", "--top", "1", query],
+                    result("ambiguous", 2, [item("alpha", 99, "similar_trigger")]),
+                )
+                self.assert_success(
+                    ["--json", "--top", "1", "-"],
+                    result("ambiguous", 2, [item("alpha", 99, "similar_trigger")]),
+                    stdin=query.encode("utf-8"),
+                )
+        for separator in (" ", "\t", "\u00a0"):
+            with self.subTest(separator=repr(separator)):
+                self.assert_success(
+                    ["--json", f"show{separator}logs pod"],
+                    result("matched", 2, [
+                        item("alpha", 100, "exact_trigger"),
+                        item("beta", 99, "similar_trigger"),
+                    ]),
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skills = root / "skills"
+            skills.mkdir()
+            gamma = skills / "gamma"
+            gamma.mkdir()
+            text = fx.make_skill(
+                "gamma", description="unrelated text",
+                triggers=("show\x1elogs pod",), not_for=("other query",),
+            )
+            self.assertIn("\\u001e", text)
+            (gamma / "SKILL.md").write_text(text, encoding="utf-8")
+            code, stdout, stderr = run_match(
+                root, ["--json", "show\x1elogs pod"]
+            )
+            self.assertEqual(code, 0, stdout + stderr)
+            self.assertEqual(json.loads(stdout), result(
+                "matched", 1, [item("gamma", 100, "exact_trigger")]
+            ))
+            code, stdout, stderr = run_match(root, ["--json", "show logs pod"])
+            self.assertEqual(code, 0, stdout + stderr)
+            self.assertEqual(json.loads(stdout), result(
+                "matched", 1, [item("gamma", 99, "similar_trigger")]
+            ))
+
+    def test_f4_symlink_order_and_hidden(self):
+        if not hasattr(os, "symlink"):
+            self.skipTest("Нет os.symlink: сценарий симлинков пропущен")
+
+        def project_with_links(order):
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            root = Path(tmp.name)
+            skills = root / "skills"
+            skills.mkdir()
+            shutil.copytree(self.skills / "alpha", skills / "alpha")
+            for name in order:
+                os.symlink(skills / "alpha", skills / name)
+            return root
+
+        self.write_skill("alpha", "show logs pod")
+        for order in (("z-linked", "b-linked", "a-linked"),
+                      ("b-linked", "a-linked", "z-linked")):
+            with self.subTest(order=order):
+                root = project_with_links(order)
+                for args in (["--json", "show logs pod"], ["show logs pod"]):
+                    code, stdout, stderr = run_match(root, args)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(stdout, "")
+                    self.assertEqual(
+                        stderr, "ERROR: повреждённая коллекция скиллов: a-linked\n"
+                    )
+
+        # Скрытые ссылки игнорируются.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        hidden_root = Path(tmp.name)
+        hidden_skills = hidden_root / "skills"
+        hidden_skills.mkdir()
+        shutil.copytree(self.skills / "alpha", hidden_skills / "alpha")
+        os.symlink(hidden_skills / "alpha", hidden_skills / ".hidden-link")
+        os.symlink(hidden_skills / "alpha", hidden_skills / "_hidden-link")
+        code, stdout, stderr = run_match(
+            hidden_root, ["--json", "show logs pod"]
+        )
+        self.assertEqual(code, 0, stdout + stderr)
+        self.assertEqual(json.loads(stdout)["matches"][0]["name"], "alpha")
+
+        # Изолированный Python с обратным порядком os.scandir.
+        reverse_root = project_with_links(("a-linked", "b-linked", "z-linked"))
+        tools = str(ROOT / "tools")
+        script = str(ROOT / "tools" / "match_skills.py")
+        code_text = (
+            "import os,runpy,sys;"
+            f"sys.path.insert(0,{tools!r});"
+            "orig=os.scandir;"
+            "os.scandir=lambda p: iter(reversed(list(orig(p))));"
+            "sys.argv=['match_skills.py','--root',"
+            + repr(str(reverse_root)) +
+            ",'--json','show logs pod'];"
+            f"runpy.run_path({script!r},run_name='__main__')"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", code_text],
+            text=True, capture_output=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertEqual(
+            proc.stderr, "ERROR: повреждённая коллекция скиллов: a-linked\n"
+        )
+
+    def test_f5_long_top_leading_zeros(self):
+        self.write_skill("beta", "show logs pod")
+        self.write_skill("alpha", "show logs pod")
+        zeros = "0" * 4300
+        expected_one = result("ambiguous", 2, [item("alpha", 100, "exact_trigger")])
+        expected_both = result("ambiguous", 2, [
+            item("alpha", 100, "exact_trigger"),
+            item("beta", 100, "exact_trigger"),
+        ])
+        for value, expected in ((zeros + "1", expected_one),
+                                (zeros + "100", expected_both)):
+            for args in (["--json", "--top", value, "show logs pod"],
+                         ["--json", f"--top={value}", "show logs pod"]):
+                with self.subTest(top_length=len(value), form=args[1]):
+                    code, stdout, stderr = run_match(self.root, args)
+                    self.assertEqual(code, 0, stdout + stderr)
+                    self.assertEqual(stderr, "")
+                    self.assertEqual(json.loads(stdout), expected)
+
+        invalid = [zeros, zeros + "101", "9" * 4300, "-1", "+1", " 1", "1 ",
+                   "1_0", "１", ""]
+        for value in invalid:
+            for args in (["--json", "--top", value, "show logs pod"],
+                         ["--json", f"--top={value}", "show logs pod"]):
+                with self.subTest(invalid_len=len(value), form=args[1][:7]):
+                    code, stdout, stderr = run_match(self.root, args)
+                    self.assertEqual(code, 2, stdout + stderr)
+                    self.assertEqual(stdout, "")
+                    self.assertTrue(stderr.startswith("ERROR:"), stderr)
+                    self.assertEqual(len(stderr.splitlines()), 1)
+                    if len(value) < 50 and value:
+                        self.assertNotIn(value, stderr)
+                    if len(value) > 50:
+                        self.assertNotIn("0000000000", stderr)
+                        self.assertNotIn("9999999999", stderr)
+
     def test_m17_hundred_synthetic_skills(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -774,6 +774,112 @@ class Compatibility(unittest.TestCase):
         elapsed = time.monotonic() - started
         print(f"match scale 100 compatibility: {runs} paired queries in {elapsed:.3f}s")
 
+    def test_match_review_fixes_compatibility(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+
+        def make_root(name):
+            base = root / name
+            (base / "skills").mkdir(parents=True)
+            return base
+
+        def add_skill(base, name, text=None, **kwargs):
+            directory = base / "skills" / name
+            directory.mkdir(parents=True, exist_ok=True)
+            content = text if text is not None else fx.make_skill(name, **kwargs)
+            (directory / "SKILL.md").write_bytes(content.encode("utf-8"))
+
+        f1_root = make_root("f1")
+        add_skill(f1_root, "alpha", triggers=("show logs pod",),
+                  description="unrelated text", not_for=("other query",))
+        add_skill(
+            f1_root, "bad\n",
+            fx.make_skill("bad", triggers=("show logs pod",),
+                          description="unrelated text", not_for=("other query",)
+                          ).replace("name: bad", 'name: "bad\\n"', 1),
+        )
+        for args in (("--json", "show logs pod"), ("show logs pod",)):
+            py, go = self.match_both(f1_root, *args, expected=1)
+            self.assertEqual(py.stdout, b"")
+            self.assertEqual(py.stderr, b"ERROR: \xd0\xbf\xd0\xbe\xd0\xb2\xd1\x80\xd0\xb5\xd0\xb6\xd0\xb4\xd1\x91\xd0\xbd\xd0\xbd\xd0\xb0\xd1\x8f \xd0\xba\xd0\xbe\xd0\xbb\xd0\xbb\xd0\xb5\xd0\xba\xd1\x86\xd0\xb8\xd1\x8f \xd1\x81\xd0\xba\xd0\xb8\xd0\xbb\xd0\xbb\xd0\xbe\xd0\xb2\n")
+            self.assertEqual(py.stderr, go.stderr)
+
+        if Path("/dev/full").exists():
+            f2_root = make_root("f2")
+            add_skill(f2_root, "alpha", triggers=("show logs pod",),
+                      description="unrelated text", not_for=("other query",))
+            commands = (
+                [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS["match"])],
+                [str(self.binary), "match"],
+            )
+            for args in (("show logs pod",), ("--json", "show logs pod"), ("--help",)):
+                stderr_results = []
+                for prefix in commands:
+                    with open("/dev/full", "wb") as sink:
+                        proc = subprocess.run(
+                            [*prefix, "--root", str(f2_root), *args],
+                            stdout=sink, stderr=subprocess.PIPE, timeout=120,
+                        )
+                    self.assertEqual(proc.returncode, 2)
+                    stderr_results.append(proc.stderr)
+                self.assertEqual(stderr_results[0], stderr_results[1])
+                self.assertEqual(
+                    stderr_results[1],
+                    "ERROR: ошибка записи результата\n".encode("utf-8"),
+                )
+
+        f3_root = make_root("f3")
+        add_skill(f3_root, "alpha", triggers=("show logs pod",),
+                  description="unrelated text", not_for=("other query",))
+        add_skill(f3_root, "beta", triggers=("покажи логи пода",),
+                  description="unrelated text", not_for=("other query",))
+        for char in ("\x1c", "\x1d", "\x1e", "\x1f"):
+            py, go = self.match_both(
+                f3_root, "--json", f"show{char}logs pod", expected=0
+            )
+            payload = json.loads(go.stdout)
+            self.assertEqual(json.loads(py.stdout), payload)
+            self.assertEqual(payload["status"], "ambiguous")
+            self.assertEqual(payload["total"], 2)
+        py, go = self.match_both(
+            f3_root, "--json", "-", expected=0,
+            stdin=b"show\x1elogs pod",
+        )
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+
+        if hasattr(os, "symlink"):
+            f4_root = make_root("f4")
+            add_skill(f4_root, "alpha", triggers=("show logs pod",),
+                      description="unrelated text", not_for=("other query",))
+            for name in ("z-linked", "b-linked", "a-linked"):
+                os.symlink(f4_root / "skills" / "alpha", f4_root / "skills" / name)
+            py, go = self.match_both(f4_root, "--json", "show logs pod", expected=1)
+            self.assertEqual(py.stdout, b"")
+            self.assertEqual(
+                py.stderr,
+                "ERROR: повреждённая коллекция скиллов: a-linked\n".encode("utf-8"),
+            )
+            self.assertEqual(py.stderr, go.stderr)
+
+        f5_root = make_root("f5")
+        add_skill(f5_root, "beta", triggers=("show logs pod",),
+                  description="unrelated text", not_for=("other query",))
+        add_skill(f5_root, "alpha", triggers=("show logs pod",),
+                  description="unrelated text", not_for=("other query",))
+        zeros = "0" * 4300
+        py, go = self.match_both(
+            f5_root, "--json", "--top", zeros + "1", "show logs pod", expected=0
+        )
+        self.assertEqual(json.loads(py.stdout), json.loads(go.stdout))
+        self.assertEqual(len(json.loads(go.stdout)["matches"]), 1)
+        self.assertEqual(json.loads(go.stdout)["total"], 2)
+        py, go = self.match_both(
+            f5_root, "--json", f"--top={zeros + '101'}", "show logs pod", expected=2
+        )
+        self.assertEqual(py.stdout, b"")
+        self.assertEqual(py.stderr, go.stderr)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

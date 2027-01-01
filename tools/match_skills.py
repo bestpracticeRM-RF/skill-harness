@@ -51,10 +51,10 @@ def parse_bool(value):
 def parse_top(value):
     if value == "" or not all("0" <= char <= "9" for char in value):
         raise MatchError("неверные аргументы")
-    try:
-        number = int(value)
-    except ValueError:
+    significant = value.lstrip("0")
+    if significant == "" or len(significant) > 3:
         raise MatchError("неверные аргументы")
+    number = int(significant)
     if not 1 <= number <= MAX_TOP:
         raise MatchError("неверные аргументы")
     return number
@@ -167,11 +167,17 @@ def load_collection(skills_dir):
         entries = list(os.scandir(skills_dir))
     except OSError:
         raise MatchError("каталог скиллов недоступен")
+    visible = [
+        entry for entry in entries
+        if not entry.name.startswith(".") and not entry.name.startswith("_")
+    ]
+    try:
+        visible.sort(key=lambda entry: os.fsencode(entry.name))
+    except (OSError, UnicodeEncodeError):
+        visible.sort(key=lambda entry: entry.name)
     names = []
-    for entry in entries:
+    for entry in visible:
         name = entry.name
-        if name.startswith(".") or name.startswith("_"):
-            continue
         try:
             entry_info = entry.stat(follow_symlinks=False)
         except OSError:
@@ -182,9 +188,10 @@ def load_collection(skills_dir):
             names.append(name)
     if not names:
         raise MatchError("каталог скиллов пуст")
-    names.sort()
     skills = []
     for name in names:
+        if not valid_entry_name(name):
+            raise collection_error(name)
         skill_dir = os.path.join(skills_dir, name)
         try:
             dir_info = os.lstat(skill_dir)
@@ -232,8 +239,26 @@ def load_collection(skills_dir):
     return skills
 
 
+def match_space(char):
+    return (
+        char in "\t\n\v\f\r\x85"
+        or unicodedata.category(char) in ("Zs", "Zl", "Zp")
+    )
+
+
 def normalize_phrase(phrase):
-    return " ".join(phrase.split()).casefold()
+    words = []
+    current = []
+    for char in phrase:
+        if match_space(char):
+            if current:
+                words.append("".join(current))
+                current = []
+        else:
+            current.append(char)
+    if current:
+        words.append("".join(current))
+    return " ".join(words).casefold()
 
 
 def profile_env_terms(profile):
@@ -333,12 +358,35 @@ def render_text(result):
     return "\n".join(lines) + "\n"
 
 
+def write_output(text):
+    data = text.encode("utf-8")
+    try:
+        stream = sys.stdout.buffer
+        stream.write(data)
+        stream.flush()
+        return 0
+    except OSError:
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, sys.stdout.fileno())
+            finally:
+                os.close(devnull)
+        except (OSError, ValueError):
+            pass
+        try:
+            sys.stderr.write("ERROR: ошибка записи результата\n")
+            sys.stderr.flush()
+        except OSError:
+            pass
+        return 2
+
+
 def main(argv=None):
     try:
         options = parse_args(sys.argv[1:] if argv is None else argv)
         if options["help"]:
-            sys.stdout.write(USAGE)
-            return 0
+            return write_output(USAGE)
         if validate_skills.yaml is None:
             raise MatchError("нужен PyYAML (pip install -r requirements.txt)")
         query = read_query(options["query"])
@@ -356,8 +404,8 @@ def main(argv=None):
     except Exception:
         print("ERROR: внутренняя ошибка", file=sys.stderr)
         return 2
-    sys.stdout.write(render_json(result) if options["json"] else render_text(result))
-    return 0
+    output = render_json(result) if options["json"] else render_text(result)
+    return write_output(output)
 
 
 if __name__ == "__main__":

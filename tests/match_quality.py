@@ -82,6 +82,12 @@ METRIC_FIELDS = (
     "inexact_top3",
 )
 POSITIVE_GUARANTEE_CODES = ("010", "110", "111")
+INCREASE_METRIC_EXAMPLES = {
+    "positive_wrong": ("positive", "wrong"),
+    "positive_miss": ("positive", "miss"),
+    "negative_false_match": ("negative", "false_match"),
+    "ambiguous_false_confidence": ("ambiguous", "false_confidence"),
+}
 
 
 class QualityError(Exception):
@@ -745,16 +751,19 @@ def detect_regressions(baseline, metrics, outcomes, results_by_id, cases_by_id):
     integrity = validate_baseline_consistency(baseline, cases_by_id)
     if integrity:
         return integrity
-    failures = []
+    damage_failures = []
+    denominator_failures = []
+    decrease_failures = []
+    metric_increases = []
     for scope in ("total", "ru", "en"):
         base = baseline.get("metrics", {}).get(scope)
         current = metrics.get(scope, {})
         if not isinstance(base, dict):
-            failures.append(f"baseline повреждён: нет метрик {scope}")
+            damage_failures.append(f"baseline повреждён: нет метрик {scope}")
             continue
         for field in DENOMINATOR_FIELDS:
             if not isinstance(base.get(field), int) or base[field] != current.get(field):
-                failures.append(
+                denominator_failures.append(
                     f"baseline несовместим: знаменатель {scope}.{field} "
                     f"{base.get(field)} != {current.get(field)}"
                 )
@@ -762,28 +771,60 @@ def detect_regressions(baseline, metrics, outcomes, results_by_id, cases_by_id):
             before = base.get(field)
             after = current.get(field, 0)
             if not isinstance(before, int):
-                failures.append(f"baseline повреждён: нет счётчика {scope}.{field}")
+                damage_failures.append(
+                    f"baseline повреждён: нет счётчика {scope}.{field}"
+                )
             elif after < before:
-                failures.append(
+                decrease_failures.append(
                     f"деградация {scope}.{field}: {before} -> {after}"
                 )
         for field in INCREASE_FIELDS:
             before = base.get(field)
             after = current.get(field, 0)
             if not isinstance(before, int):
-                failures.append(f"baseline повреждён: нет счётчика {scope}.{field}")
-            elif after > before:
-                failures.append(
-                    f"деградация {scope}.{field}: {before} -> {after}"
+                damage_failures.append(
+                    f"baseline повреждён: нет счётчика {scope}.{field}"
                 )
+            elif after > before:
+                metric_increases.append((scope, field, before, after))
+    used_examples = set()
+    diagnostic_failures = []
+    for scope, field, before, after in metric_increases:
+        group, outcome_key = INCREASE_METRIC_EXAMPLES[field]
+        candidates = sorted(
+            case_id
+            for case_id, case in cases_by_id.items()
+            if fixture.group_of(case["kind"]) == group
+            and (scope == "total" or case["lang"] == scope)
+            and (outcomes.get(case_id) or {}).get(outcome_key)
+        )
+        chosen = next(
+            (case_id for case_id in candidates if case_id not in used_examples),
+            candidates[0] if candidates else None,
+        )
+        message = f"деградация {scope}.{field}: {before} -> {after}"
+        if chosen is not None:
+            used_examples.add(chosen)
+            case = cases_by_id[chosen]
+            message += (
+                f"; пример текущей ошибки по метрике {field}: "
+                f"группа={group} id={chosen} "
+                f"ожидание={case['expected']!r} "
+                f"получено={describe_result(results_by_id.get(chosen))}"
+            )
+        diagnostic_failures.append(message)
+    guarantee_failures = []
     guarantees = baseline.get("guarantees")
     if not isinstance(guarantees, dict):
-        failures.append("baseline повреждён: нет данных гарантий по id")
-        return failures
+        guarantee_failures.append("baseline повреждён: нет данных гарантий по id")
+        return (
+            diagnostic_failures + guarantee_failures + damage_failures
+            + decrease_failures + denominator_failures
+        )
     for case_id, code in guarantees.items():
         case = cases_by_id.get(case_id)
         if case is None:
-            failures.append(
+            guarantee_failures.append(
                 f"baseline несовместим: неизвестный id {case_id}"
             )
             continue
@@ -791,7 +832,7 @@ def detect_regressions(baseline, metrics, outcomes, results_by_id, cases_by_id):
         outcome = outcomes.get(case_id)
         if group == "positive":
             if not isinstance(code, str) or len(code) != 3 or set(code) - {"0", "1"}:
-                failures.append(f"baseline повреждён: неверный код {case_id}")
+                guarantee_failures.append(f"baseline повреждён: неверный код {case_id}")
                 continue
             required = (
                 ("top1", code[0] == "1"),
@@ -800,22 +841,25 @@ def detect_regressions(baseline, metrics, outcomes, results_by_id, cases_by_id):
             )
         elif group == "negative":
             if code != "e":
-                failures.append(f"baseline повреждён: неверный код {case_id}")
+                guarantee_failures.append(f"baseline повреждён: неверный код {case_id}")
                 continue
             required = (("correct_empty", True),)
         else:
             if code != "a":
-                failures.append(f"baseline повреждён: неверный код {case_id}")
+                guarantee_failures.append(f"baseline повреждён: неверный код {case_id}")
                 continue
             required = (("correct_ambiguous", True),)
         for outcome_key, must_be_true in required:
             if must_be_true and (outcome is None or not outcome.get(outcome_key)):
-                failures.append(
+                guarantee_failures.append(
                     f"деградация {group} {case_id}: потеряно {outcome_key}; "
                     f"ожидание={case['expected']}; "
                     f"получено={describe_result(results_by_id.get(case_id))}"
                 )
-    return failures
+    return (
+        diagnostic_failures + guarantee_failures + damage_failures
+        + decrease_failures + denominator_failures
+    )
 
 
 def render_metrics(metrics):

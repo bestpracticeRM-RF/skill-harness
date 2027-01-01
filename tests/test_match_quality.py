@@ -355,6 +355,115 @@ class MatchQualityMetricsTests(unittest.TestCase):
         self.assertIn(fragment, message)
         return message
 
+    def test_regression_diagnostic_shows_current_error_example(self):
+        case_id = "pos-ru-brimwold-k8s-events-dev-natural"
+        case = make_case(
+            case_id, "ru", "positive_natural", ["brimwold-k8s-events-dev"]
+        )
+        case["query"] = "SECRET_QUERY_MUST_NOT_APPEAR"
+        baseline_results = {case_id: make_result("no_match", [])}
+        baseline = baseline_for([case], baseline_results)
+        self.assertEqual(baseline["guarantees"], {})
+        foreign = {
+            "schema_version": 1,
+            "status": "matched",
+            "total": 1,
+            "matches": [{
+                "name": "brimwold-cert-check-dev",
+                "version": 1,
+                "effects": "none",
+                "score": 66,
+                "reason": "similar_trigger",
+            }],
+        }
+        current_results = {case_id: foreign}
+        metrics, outcomes = quality.evaluate_cases([case], current_results)
+        failures = quality.detect_regressions(
+            baseline, metrics, outcomes, current_results,
+            {case_id: case},
+        )
+        rendered = quality.format_failures(failures)
+        self.assertIn("деградация total.positive_wrong: 0 -> 1", rendered)
+        self.assertIn("деградация ru.positive_wrong: 0 -> 1", rendered)
+        self.assertIn("пример текущей ошибки по метрике positive_wrong", rendered)
+        self.assertIn("группа=positive", rendered)
+        self.assertIn(f"id={case_id}", rendered)
+        self.assertIn("ожидание=['brimwold-k8s-events-dev']", rendered)
+        self.assertIn("status=matched", rendered)
+        self.assertIn("brimwold-cert-check-dev:66:similar_trigger", rendered)
+        self.assertNotIn("SECRET_QUERY_MUST_NOT_APPEAR", rendered)
+
+    def test_regression_diagnostics_use_language_examples_without_repeats(self):
+        cases = [
+            make_case("ru-wrong-1", "ru", "positive_exact", ["expected-ru-1"]),
+            make_case("ru-wrong-2", "ru", "positive_natural", ["expected-ru-2"]),
+            make_case("en-wrong-1", "en", "positive_exact", ["expected-en-1"]),
+            make_case("en-wrong-2", "en", "positive_natural", ["expected-en-2"]),
+        ]
+        baseline_results = {
+            case["id"]: make_result("no_match", []) for case in cases
+        }
+        baseline = baseline_for(cases, baseline_results)
+        current_results = {
+            case["id"]: make_result("matched", [f"foreign-{case['id']}"])
+            for case in cases
+        }
+        metrics, outcomes = quality.evaluate_cases(cases, current_results)
+        failures = quality.detect_regressions(
+            baseline, metrics, outcomes, current_results,
+            {case["id"]: case for case in cases},
+        )
+        total_line = next(
+            line for line in failures
+            if line.startswith("деградация total.positive_wrong:")
+        )
+        ru_line = next(
+            line for line in failures
+            if line.startswith("деградация ru.positive_wrong:")
+        )
+        en_line = next(
+            line for line in failures
+            if line.startswith("деградация en.positive_wrong:")
+        )
+        self.assertIn("id=en-wrong-1", total_line)
+        self.assertIn("id=ru-wrong-1", ru_line)
+        self.assertIn("ожидание=['expected-ru-1']", ru_line)
+        self.assertIn("id=en-wrong-2", en_line)
+        self.assertIn("ожидание=['expected-en-2']", en_line)
+        selected = {
+            line.split("id=", 1)[1].split(" ", 1)[0]
+            for line in (total_line, ru_line, en_line)
+        }
+        self.assertEqual(len(selected), 3)
+
+    def test_regression_diagnostics_keep_id_under_output_limit(self):
+        cases = [
+            make_case(f"limit-{index:02d}", "ru", "positive_exact", [f"target-{index:02d}"])
+            for index in range(30)
+        ]
+        baseline_results = {
+            case["id"]: make_result("matched", [case["expected"][0]])
+            for case in cases
+        }
+        baseline = baseline_for(cases, baseline_results)
+        current_results = {
+            case["id"]: make_result("no_match", []) for case in cases
+        }
+        metrics, outcomes = quality.evaluate_cases(cases, current_results)
+        failures = quality.detect_regressions(
+            baseline, metrics, outcomes, current_results,
+            {case["id"]: case for case in cases},
+        )
+        self.assertGreater(len(failures), quality.MAX_ERROR_LINES)
+        rendered = quality.format_failures(failures)
+        self.assertLessEqual(
+            len(rendered.splitlines()), quality.MAX_ERROR_LINES + 1
+        )
+        self.assertIn("деградация total.positive_miss: 0 -> 30", rendered)
+        self.assertIn("id=limit-00", rendered)
+        self.assertIn("пример текущей ошибки", rendered)
+        self.assertIn("... ещё", rendered)
+
     def test_baseline_file_health(self):
         cases = [make_case("p1", "ru", "positive_exact", ["a"])]
         results = {"p1": make_result("matched", ["a"])}

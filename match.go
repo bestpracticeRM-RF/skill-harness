@@ -452,6 +452,7 @@ func writeMatchStdout(output string) int {
 }
 
 func (p paths) matchCommand(args []string) int {
+	prepareMatchOutput()
 	options, err := parseMatchArgs(args, p.root)
 	if err != nil {
 		if match, ok := err.(*matchError); ok && match.code == 1 {

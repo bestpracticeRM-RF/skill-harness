@@ -1000,6 +1000,134 @@ class Compatibility(unittest.TestCase):
         self.assertEqual(payload["matches"][0]["score"], 100)
         self.assertEqual(payload["matches"][0]["reason"], "exact_trigger")
 
+    def test_match_final_output_pipeline_compatibility(self):
+        if os.name != "posix":
+            self.skipTest("Системный сценарий pipe/stdout пропущен вне POSIX")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        skills = root / "skills"
+        skills.mkdir()
+        alpha = skills / "alpha"
+        alpha.mkdir()
+        (alpha / "SKILL.md").write_bytes(
+            fx.make_skill(
+                "alpha", description="unrelated text",
+                triggers=("show logs pod",), not_for=("other query",),
+            ).encode("utf-8")
+        )
+        commands = (
+            [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS["match"])],
+            [str(self.binary), "match"],
+        )
+        expected_line = "ERROR: ошибка записи результата\n".encode("utf-8")
+        modes = (
+            ("show logs pod",),
+            ("--json", "show logs pod"),
+            ("--help",),
+        )
+        for args in modes:
+            results = []
+            for prefix in commands:
+                with self.subTest(pipe=args, language=prefix[0]):
+                    read_fd, write_fd = os.pipe()
+                    os.close(read_fd)
+                    try:
+                        proc = subprocess.run(
+                            [*prefix, "--root", str(root), *args],
+                            stdout=write_fd, stderr=subprocess.PIPE, timeout=60,
+                        )
+                    finally:
+                        os.close(write_fd)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stderr, expected_line)
+                results.append(proc.stderr)
+            self.assertEqual(results[0], results[1])
+
+            with self.subTest(python_closed=args):
+                proc = subprocess.run(
+                    [*commands[0], "--root", str(root), *args],
+                    stderr=subprocess.PIPE, timeout=60,
+                    preexec_fn=lambda: os.close(1),
+                )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stderr, expected_line)
+                self.assertNotIn(b"Traceback", proc.stderr)
+                self.assertNotIn(b"Exception ignored", proc.stderr)
+
+            with self.subTest(go_closed=args):
+                proc = subprocess.run(
+                    [*commands[1], "--root", str(root), *args],
+                    stderr=subprocess.PIPE, timeout=60,
+                    preexec_fn=lambda: os.close(1),
+                )
+                self.assertTrue(
+                    (proc.returncode == 0 and proc.stderr == b"")
+                    or (proc.returncode == 2 and proc.stderr == expected_line),
+                    (proc.returncode, proc.stderr),
+                )
+
+    def test_match_final_output_fd_compatibility(self):
+        if os.name != "posix":
+            self.skipTest("Системный сценарий stdout пропущен вне POSIX")
+        if not Path("/dev/null").exists():
+            self.skipTest("Нет /dev/null: системный сценарий stdout пропущен")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        skills = root / "skills"
+        skills.mkdir()
+        alpha = skills / "alpha"
+        alpha.mkdir()
+        (alpha / "SKILL.md").write_bytes(
+            fx.make_skill(
+                "alpha", description="unrelated text",
+                triggers=("show logs pod",), not_for=("other query",),
+            ).encode("utf-8")
+        )
+        commands = (
+            [sys.executable, "-B", str(ROOT / "tools" / SCRIPTS["match"])],
+            [str(self.binary), "match"],
+        )
+        expected_line = "ERROR: ошибка записи результата\n".encode("utf-8")
+        modes = (
+            ("show logs pod",),
+            ("--json", "show logs pod"),
+            ("--help",),
+        )
+        for args in modes:
+            captured = []
+            for prefix in commands:
+                with self.subTest(readonly=args, language=prefix[0]):
+                    with open("/dev/null", "rb") as sink:
+                        proc = subprocess.run(
+                            [*prefix, "--root", str(root), *args],
+                            stdout=sink, stderr=subprocess.PIPE, timeout=60,
+                        )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stderr, expected_line)
+                self.assertNotIn(b"Traceback", proc.stderr)
+                self.assertNotIn(b"Exception ignored", proc.stderr)
+
+                with self.subTest(devnull=args, language=prefix[0]):
+                    with open("/dev/null", "wb") as sink:
+                        proc = subprocess.run(
+                            [*prefix, "--root", str(root), *args],
+                            stdout=sink, stderr=subprocess.PIPE, timeout=60,
+                        )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stderr, b"")
+
+                with self.subTest(captured=args, language=prefix[0]):
+                    proc = subprocess.run(
+                        [*prefix, "--root", str(root), *args],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+                    )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stderr, b"")
+                captured.append(proc.stdout)
+            self.assertEqual(captured[0], captured[1])
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

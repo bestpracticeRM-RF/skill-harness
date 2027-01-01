@@ -361,26 +361,46 @@ def render_text(result):
     return "\n".join(lines) + "\n"
 
 
+def silence_stdout():
+    stream = sys.stdout
+    if stream is None:
+        return
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, fd)
+        finally:
+            os.close(devnull)
+    except OSError:
+        pass
+
+
 def write_output(text):
     data = text.encode("utf-8")
     try:
-        stream = sys.stdout.buffer
-        stream.write(data)
-        stream.flush()
+        stream = sys.stdout
+        if stream is None:
+            raise OSError("stdout недоступен")
+        binary = getattr(stream, "buffer", None)
+        if binary is not None:
+            binary.write(data)
+            binary.flush()
+        else:
+            stream.write(text)
+            stream.flush()
         return 0
-    except OSError:
+    except (AttributeError, OSError, ValueError):
+        silence_stdout()
         try:
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            try:
-                os.dup2(devnull, sys.stdout.fileno())
-            finally:
-                os.close(devnull)
-        except (OSError, ValueError):
-            pass
-        try:
-            sys.stderr.write("ERROR: ошибка записи результата\n")
-            sys.stderr.flush()
-        except OSError:
+            error_stream = sys.stderr
+            if error_stream is not None:
+                error_stream.write("ERROR: ошибка записи результата\n")
+                error_stream.flush()
+        except (AttributeError, OSError, ValueError):
             pass
         return 2
 

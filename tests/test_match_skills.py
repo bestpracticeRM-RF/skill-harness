@@ -1002,6 +1002,98 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("пересекаются", proc.stdout)
 
+    def test_final_output_pipe_and_closed_fd(self):
+        if os.name != "posix":
+            self.skipTest("Системный сценарий pipe/stdout пропущен вне POSIX")
+        self.write_skill("alpha", "show logs pod")
+        expected_line = "ERROR: ошибка записи результата\n".encode("utf-8")
+        modes = (["show logs pod"], ["--json", "show logs pod"], ["--help"])
+
+        # Pipe без читателя: SIGPIPE не должен убивать процесс (Go).
+        for args in modes:
+            with self.subTest(pipe=args):
+                read_fd, write_fd = os.pipe()
+                os.close(read_fd)
+                try:
+                    proc = subprocess.run(
+                        [*match_prefix(), "--root", str(self.root), *args],
+                        stdout=write_fd, stderr=subprocess.PIPE, timeout=60,
+                    )
+                finally:
+                    os.close(write_fd)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stderr, expected_line)
+
+        # Python без fd 1: stdout закрыт до exec.
+        python_prefix = [
+            sys.executable, "-B", str(ROOT / "tools" / "match_skills.py")
+        ]
+        for args in modes:
+            with self.subTest(python_closed=args):
+                proc = subprocess.run(
+                    [*python_prefix, "--root", str(self.root), *args],
+                    stderr=subprocess.PIPE, timeout=60,
+                    preexec_fn=lambda: os.close(1),
+                )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stderr, expected_line)
+                self.assertNotIn(b"Traceback", proc.stderr)
+                self.assertNotIn(b"Exception ignored", proc.stderr)
+
+        # Go на Linux заменяет закрытый fd 1 на /dev/null до main: код 0 допустим.
+        if os.environ.get("SKILL_HARNESS_TEST_BIN"):
+            for args in modes:
+                with self.subTest(go_closed=args):
+                    proc = subprocess.run(
+                        [*match_prefix(), "--root", str(self.root), *args],
+                        stderr=subprocess.PIPE, timeout=60,
+                        preexec_fn=lambda: os.close(1),
+                    )
+                    self.assertTrue(
+                        (proc.returncode == 0 and proc.stderr == b"")
+                        or (proc.returncode == 2 and proc.stderr == expected_line),
+                        (proc.returncode, proc.stderr),
+                    )
+
+    def test_final_output_readonly_fd(self):
+        if os.name != "posix":
+            self.skipTest("Системный сценарий stdout пропущен вне POSIX")
+        if not Path("/dev/null").exists():
+            self.skipTest("Нет /dev/null: системный сценарий stdout пропущен")
+        self.write_skill("alpha", "show logs pod")
+        expected_line = "ERROR: ошибка записи результата\n".encode("utf-8")
+        modes = (["show logs pod"], ["--json", "show logs pod"], ["--help"])
+
+        # fd 1 открыт только на чтение.
+        for args in modes:
+            with self.subTest(readonly=args):
+                with open("/dev/null", "rb") as sink:
+                    proc = subprocess.run(
+                        [*match_prefix(), "--root", str(self.root), *args],
+                        stdout=sink, stderr=subprocess.PIPE, timeout=60,
+                    )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stderr, expected_line)
+                self.assertNotIn(b"Traceback", proc.stderr)
+                self.assertNotIn(b"Exception ignored", proc.stderr)
+
+            # Доступный /dev/null и обычный захват stdout — успех.
+            with self.subTest(devnull=args):
+                with open("/dev/null", "wb") as sink:
+                    proc = subprocess.run(
+                        [*match_prefix(), "--root", str(self.root), *args],
+                        stdout=sink, stderr=subprocess.PIPE, timeout=60,
+                    )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stderr, b"")
+            with self.subTest(captured=args):
+                proc = subprocess.run(
+                    [*match_prefix(), "--root", str(self.root), *args],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stderr, b"")
+
     def test_m17_hundred_synthetic_skills(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

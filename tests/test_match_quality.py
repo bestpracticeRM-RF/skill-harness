@@ -111,6 +111,54 @@ class MatchQualityFixtureTests(unittest.TestCase):
         with self.assertRaises(fixture.FixtureError):
             fixture.validate_cases(broken)
 
+    def test_ambiguous_pair_validation(self):
+        cases = fixture.build_cases()
+        case_id = "amb-en-brimwold-cert-check-1"
+        original = next(case for case in cases if case["id"] == case_id)
+        self.assertEqual(
+            original["expected"],
+            ["brimwold-cert-check-prod", "brimwold-cert-check-dev"],
+        )
+
+        for label, pair in (
+            (
+                "different-task",
+                ["brimwold-cert-check-prod", "brimwold-pod-logs-dev"],
+            ),
+            (
+                "different-service",
+                ["brimwold-cert-check-prod", "draxon-cert-check-dev"],
+            ),
+            (
+                "repeated-env",
+                ["brimwold-cert-check-prod", "brimwold-cert-check-prod"],
+            ),
+        ):
+            with self.subTest(case=label):
+                broken = [
+                    dict(case, expected=list(case["expected"]))
+                    for case in cases
+                ]
+                target = next(
+                    case for case in broken if case["id"] == case_id
+                )
+                target["expected"] = list(pair)
+                with self.assertRaises(fixture.FixtureError) as context:
+                    fixture.validate_cases(broken)
+                self.assertIn(case_id, str(context.exception))
+
+        reversed_cases = [
+            dict(case, expected=list(case["expected"])) for case in cases
+        ]
+        target = next(
+            case for case in reversed_cases if case["id"] == case_id
+        )
+        target["expected"] = [
+            "brimwold-cert-check-dev", "brimwold-cert-check-prod",
+        ]
+        counts = fixture.validate_cases(reversed_cases)
+        self.assertEqual(counts[("group", "ambiguous")], 200)
+
 
 class MatchQualityMetricsTests(unittest.TestCase):
     def test_hand_labeled_metrics_include_second_candidate_and_false_answers(self):

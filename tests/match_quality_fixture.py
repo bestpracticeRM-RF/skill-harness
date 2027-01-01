@@ -284,6 +284,7 @@ def group_of(kind):
 def validate_cases(cases):
     skills = list(iter_skills())
     skill_names = {skill["name"] for skill in skills}
+    skill_meta = {skill["name"]: skill for skill in skills}
     triggers = {}
     for skill in skills:
         triggers[skill["name"]] = {
@@ -364,10 +365,18 @@ def validate_cases(cases):
         else:
             if len(expected) != 2:
                 errors.append(f"{case_id}: ambiguous должен ждать два скилла")
-            else:
-                parts = [name.split("-") for name in expected]
-                if len(parts) != 2 or parts[0][0] != parts[1][0] or parts[0][-1] == parts[1][-1]:
-                    errors.append(f"{case_id}: ambiguous должен ждать prod/dev одной пары")
+            elif all(name in skill_meta for name in expected):
+                first = skill_meta[expected[0]]
+                second = skill_meta[expected[1]]
+                if (
+                    first["service"] != second["service"]
+                    or first["task"] != second["task"]
+                    or {first["env"], second["env"]} != {"prod", "dev"}
+                ):
+                    errors.append(
+                        f"{case_id}: ambiguous должен ждать пару prod/dev "
+                        "одного сервиса и задачи"
+                    )
     expected_counts = {
         ("total", "all"): 1000,
         ("lang", "ru"): 500,

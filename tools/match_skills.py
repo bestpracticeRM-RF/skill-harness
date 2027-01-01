@@ -225,7 +225,10 @@ def load_collection(skills_dir):
         if error:
             raise collection_error(name)
         problems = validate_skills.Problems()
-        validate_skills.check_contract(data, Path(name), problems, name, check_files=False)
+        validate_skills.check_contract(
+            data, Path(name), problems, name, check_files=False,
+            normalize=normalize_phrase,
+        )
         if any(level == "ERROR" for level, _path, _message in problems.items):
             raise collection_error(name)
         skills.append({

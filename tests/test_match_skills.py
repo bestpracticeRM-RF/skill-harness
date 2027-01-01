@@ -849,6 +849,159 @@ class MatchTests(unittest.TestCase):
                         self.assertNotIn("0000000000", stderr)
                         self.assertNotIn("9999999999", stderr)
 
+    def test_final_contract_normalization_match(self):
+        import yaml
+
+        def make_root():
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            root = Path(tmp.name)
+            skills = root / "skills"
+            skills.mkdir()
+            return root, skills
+
+        def add_skill(skills, name, trigger, not_for):
+            directory = skills / name
+            directory.mkdir()
+            text = fx.make_skill(
+                name, description="unrelated text",
+                triggers=(trigger,), not_for=(not_for,),
+            )
+            (directory / "SKILL.md").write_text(text, encoding="utf-8")
+            return text
+
+        for char in ("\x1c", "\x1d", "\x1e", "\x1f"):
+            with self.subTest(char=repr(char)):
+                root, skills = make_root()
+                text = add_skill(
+                    skills, "alpha", f"show{char}logs pod", "show logs pod"
+                )
+                data = yaml.safe_load(text.split("---", 2)[1])
+                self.assertEqual(data["triggers"][0], f"show{char}logs pod")
+                self.assertEqual(data["not_for"][0], "show logs pod")
+                self.assertIn("\\u00" + f"{ord(char):02x}", text)
+                add_skill(skills, "beta", "check image tag", "other query")
+                control = f"show{char}logs pod"
+                expected_alpha = result(
+                    "matched", 1, [item("alpha", 100, "exact_trigger")]
+                )
+                self.assert_success(
+                    ["--json", control], expected_alpha, root=root
+                )
+                self.assert_success(
+                    ["--json", "-"], expected_alpha, root=root,
+                    stdin=control.encode("utf-8"),
+                )
+                self.assert_success(
+                    ["--json", "show logs pod"], result("no_match", 0, []),
+                    root=root,
+                )
+                self.assert_success(
+                    ["--json", "-"], result("no_match", 0, []),
+                    root=root, stdin=b"show logs pod",
+                )
+                self.assert_success(
+                    ["--json", "check image tag"],
+                    result("matched", 1, [item("beta", 100, "exact_trigger")]),
+                    root=root,
+                )
+                self.assert_success(
+                    ["--json", "-"],
+                    result("matched", 1, [item("beta", 100, "exact_trigger")]),
+                    root=root, stdin=b"check image tag",
+                )
+
+        for separator in ("\t", "\u00a0", "  "):
+            with self.subTest(separator=repr(separator)):
+                root, skills = make_root()
+                add_skill(skills, "alpha", f"show{separator}logs pod",
+                          "show logs pod")
+                for args in (["--json", "show logs pod"], ["show logs pod"]):
+                    code, stdout, stderr = run_match(root, args)
+                    self.assertEqual(code, 1, stdout + stderr)
+                    self.assertEqual(stdout, "")
+                    self.assertEqual(
+                        stderr, "ERROR: повреждённая коллекция скиллов: alpha\n"
+                    )
+
+        for char in ("\x1c", "\x1d", "\x1e", "\x1f"):
+            with self.subTest(same_control=repr(char)):
+                root, skills = make_root()
+                add_skill(skills, "alpha", f"show{char}logs pod",
+                          f"show{char}logs pod")
+                for args in (["--json", "show logs pod"], ["show logs pod"]):
+                    code, stdout, stderr = run_match(root, args)
+                    self.assertEqual(code, 1, stdout + stderr)
+                    self.assertEqual(stdout, "")
+                    self.assertEqual(
+                        stderr, "ERROR: повреждённая коллекция скиллов: alpha\n"
+                    )
+
+        for char in ("\x1c", "\x1d", "\x1e", "\x1f"):
+            with self.subTest(reverse=repr(char)):
+                root, skills = make_root()
+                add_skill(skills, "alpha", "show logs pod",
+                          f"show{char}logs pod")
+                control = f"show{char}logs pod"
+                self.assert_success(
+                    ["--json", "show logs pod"],
+                    result("matched", 1, [item("alpha", 100, "exact_trigger")]),
+                    root=root,
+                )
+                self.assert_success(
+                    ["--json", "-"],
+                    result("matched", 1, [item("alpha", 100, "exact_trigger")]),
+                    root=root, stdin=b"show logs pod",
+                )
+                self.assert_success(
+                    ["--json", control], result("no_match", 0, []), root=root
+                )
+                self.assert_success(
+                    ["--json", "-"], result("no_match", 0, []), root=root,
+                    stdin=control.encode("utf-8"),
+                )
+
+        # Контроль с 100 синтетическими скиллами и посторонним контрактом.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scale_fixture.build_project(root, 100, include_tools=False)
+            alpha = root / "skills" / "alpha-control"
+            alpha.mkdir()
+            (alpha / "SKILL.md").write_text(
+                fx.make_skill(
+                    "alpha-control", description="unrelated text",
+                    triggers=("show\x1elogs pod",), not_for=("show logs pod",),
+                ),
+                encoding="utf-8",
+            )
+            code, stdout, stderr = run_match(
+                root, ["--json", "show\x1elogs pod"]
+            )
+            self.assertEqual(code, 0, stdout + stderr)
+            self.assertEqual(stderr, "")
+            payload = json.loads(stdout)
+            self.assertEqual(payload["matches"][0]["name"], "alpha-control")
+            self.assertEqual(payload["matches"][0]["score"], 100)
+            self.assertEqual(payload["matches"][0]["reason"], "exact_trigger")
+            code, text_stdout, text_stderr = run_match(
+                root, ["show\x1elogs pod"]
+            )
+            self.assertEqual(code, 0, text_stdout + text_stderr)
+            self.assertEqual(text_stderr, "")
+            self.assertTrue(text_stdout.startswith("matched ("), text_stdout)
+            self.assertIn("1. alpha-control [100%] exact_trigger", text_stdout)
+
+        # Поведение валидатора по умолчанию для остальных вызовов сохранено.
+        root, skills = make_root()
+        add_skill(skills, "alpha", "show\x1elogs pod", "show logs pod")
+        proc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "tools" / "validate_skills.py"),
+             "--no-regress", "--skills-dir", str(skills)],
+            text=True, capture_output=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("пересекаются", proc.stdout)
+
     def test_m17_hundred_synthetic_skills(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

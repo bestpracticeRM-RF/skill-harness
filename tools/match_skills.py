@@ -282,9 +282,22 @@ def env_conflict(query_profile, phrase_profile):
 def topic_mismatch(query_profile, phrase_profile):
     query_subject = query_profile[0] & SUBJECT_TERMS
     phrase_subject = phrase_profile[0] & SUBJECT_TERMS
-    return bool(
-        query_subject and phrase_subject and query_subject.isdisjoint(phrase_subject)
-    )
+    if not query_subject or not phrase_subject:
+        return False
+    query_without_status = query_subject - {"status"}
+    phrase_without_status = phrase_subject - {"status"}
+    if query_without_status and phrase_without_status:
+        left, right = query_without_status, phrase_without_status
+    else:
+        left, right = query_subject, phrase_subject
+    if not left.isdisjoint(right):
+        return False
+    if (
+        ("database" in left and "postgres" in right)
+        or ("postgres" in left and "database" in right)
+    ):
+        return False
+    return True
 
 
 def phrase_score(query_normalized, query_profile, raw_phrase, *, check_topic=True):

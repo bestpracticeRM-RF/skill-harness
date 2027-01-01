@@ -983,6 +983,195 @@ class Compatibility(unittest.TestCase):
         self.assertEqual(json.loads(py.stdout), expected)
         self.assertEqual(json.loads(go.stdout), expected)
 
+    def test_match_precision_review_compatibility(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+
+        def payload(status, entries=()):
+            matches = [
+                {
+                    "name": name, "version": version, "effects": "none",
+                    "score": score, "reason": reason,
+                }
+                for name, version, score, reason in entries
+            ]
+            return {
+                "schema_version": 1,
+                "status": status,
+                "total": len(matches),
+                "matches": matches,
+            }
+
+        no_match = payload("no_match")
+
+        def root_for(label, entries):
+            root = base / label
+            skills = root / "skills"
+            skills.mkdir(parents=True)
+            for name, triggers, description, not_for in entries:
+                directory = skills / name
+                directory.mkdir()
+                (directory / "SKILL.md").write_bytes(
+                    fx.make_skill(
+                        name, description=description,
+                        triggers=triggers, not_for=not_for,
+                    ).encode("utf-8")
+                )
+            return root
+
+        def single(trigger, description="unrelated text", not_for=("other query",)):
+            return [("target", (trigger,), description, not_for)]
+
+        cases = (
+            (
+                "cert-status-en",
+                single("check deployment status nemora prod"),
+                "check certificate status nemora prod", no_match, None,
+            ),
+            (
+                "cert-status-ru",
+                single("проверь статус деплоймента nemora prod"),
+                "проверь статус сертификата nemora prod", no_match, None,
+            ),
+            (
+                "database-postgres-en",
+                single("check postgres nemora prod"),
+                "check database nemora prod",
+                payload("matched", [("target", 1, 75, "similar_trigger")]), None,
+            ),
+            (
+                "database-postgres-ru-stdin",
+                single("проверь постгрес nemora prod"),
+                "-",
+                payload("matched", [("target", 1, 75, "similar_trigger")]),
+                "проверь бд nemora prod".encode("utf-8"),
+            ),
+            (
+                "postgresql-db",
+                single("check db nemora prod"),
+                "check postgresql nemora prod",
+                payload("matched", [("target", 1, 75, "similar_trigger")]), None,
+            ),
+            (
+                "status-deployment",
+                single("check deployment status nemora prod"),
+                "check status nemora prod",
+                payload("matched", [("target", 1, 88, "similar_trigger")]), None,
+            ),
+            (
+                "state-deployment",
+                single("check deployment status nemora prod"),
+                "check state nemora prod",
+                payload("matched", [("target", 1, 88, "similar_trigger")]), None,
+            ),
+            (
+                "status-secret",
+                single("check secret nemora prod"),
+                "check status nemora prod", no_match, None,
+            ),
+            (
+                "concrete-certificate-status",
+                single("check certificate status nemora prod cluster"),
+                "check certificate status nemora prod",
+                payload("matched", [("target", 1, 90, "similar_trigger")]), None,
+            ),
+            (
+                "description-status-mismatch",
+                single("show logs pod", "check deployment status nemora prod"),
+                "check certificate status nemora prod", no_match, None,
+            ),
+            (
+                "description-database-postgres",
+                single("show logs pod", "check postgres nemora prod"),
+                "check database nemora prod",
+                payload("matched", [("target", 1, 60, "description")]), None,
+            ),
+            (
+                "not-for-blocks",
+                single(
+                    "check certificate status nemora prod cluster namespace pod",
+                    not_for=("check deployment status nemora prod",),
+                ),
+                "check certificate status nemora prod", no_match, None,
+            ),
+            (
+                "not-for-neutral",
+                single("check certificate status nemora prod cluster namespace pod"),
+                "check certificate status nemora prod",
+                payload("matched", [("target", 1, 71, "similar_trigger")]), None,
+            ),
+            (
+                "database-different-env",
+                single("check postgres nemora dev"),
+                "check database nemora prod", no_match, None,
+            ),
+            (
+                "database-different-id",
+                single("check postgres rivona prod"),
+                "check database nemora prod", no_match, None,
+            ),
+            (
+                "database-negation",
+                single("check postgres nemora prod"),
+                "check database nemora prod not", no_match, None,
+            ),
+            (
+                "database-action",
+                single("check postgres nemora prod"),
+                "delete database nemora prod", no_match, None,
+            ),
+            (
+                "database-below-threshold",
+                single("check postgres nemora prod"),
+                "check database nemora prod cluster namespace pod",
+                no_match, None,
+            ),
+        )
+        for label, entries, query, expected, stdin in cases:
+            with self.subTest(case=label):
+                root = root_for(label, entries)
+                py, go = self.match_both(
+                    root, "--json", query, expected=0, stdin=stdin
+                )
+                self.assertEqual(json.loads(py.stdout), expected)
+                self.assertEqual(json.loads(go.stdout), expected)
+                if query == "-":
+                    self.match_both(root, "-", expected=0, stdin=stdin)
+                else:
+                    self.match_both(root, query, expected=0)
+
+        multi_root = root_for(
+            "mixed-triggers",
+            [("multi", (
+                "check deployment status nemora prod",
+                "check certificate status nemora prod cluster",
+            ), "unrelated text", ("other query",))],
+        )
+        expected = payload("matched", [("multi", 1, 90, "similar_trigger")])
+        py, go = self.match_both(
+            multi_root, "--json", "check certificate status nemora prod", expected=0
+        )
+        self.assertEqual(json.loads(py.stdout), expected)
+        self.assertEqual(json.loads(go.stdout), expected)
+
+        exact_root = root_for(
+            "database-exact",
+            [
+                ("db-exact", ("check database nemora prod",), "unrelated text", ("other query",)),
+                ("pg-similar", ("check postgres nemora prod",), "unrelated text", ("other query",)),
+            ],
+        )
+        expected = payload("matched", [
+            ("db-exact", 1, 100, "exact_trigger"),
+            ("pg-similar", 1, 75, "similar_trigger"),
+        ])
+        py, go = self.match_both(
+            exact_root, "--json", "check database nemora prod", expected=0
+        )
+        self.assertEqual(json.loads(py.stdout), expected)
+        self.assertEqual(json.loads(go.stdout), expected)
+
     def test_match_scale_compatibility(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

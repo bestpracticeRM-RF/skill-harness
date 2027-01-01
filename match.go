@@ -357,10 +357,36 @@ func matchProfileSubjectTerms(profile triggerProfile) map[string]bool {
 	return result
 }
 
+func matchTermsWithoutStatus(terms map[string]bool) map[string]bool {
+	result := map[string]bool{}
+	for term := range terms {
+		if term != "status" {
+			result[term] = true
+		}
+	}
+	return result
+}
+
 func matchTopicMismatch(left, right triggerProfile) bool {
-	leftTerms := matchProfileSubjectTerms(left)
-	rightTerms := matchProfileSubjectTerms(right)
-	return len(leftTerms) > 0 && len(rightTerms) > 0 && !intersects(leftTerms, rightTerms)
+	leftSubjects := matchProfileSubjectTerms(left)
+	rightSubjects := matchProfileSubjectTerms(right)
+	if len(leftSubjects) == 0 || len(rightSubjects) == 0 {
+		return false
+	}
+	leftSelected, rightSelected := leftSubjects, rightSubjects
+	leftWithoutStatus := matchTermsWithoutStatus(leftSubjects)
+	rightWithoutStatus := matchTermsWithoutStatus(rightSubjects)
+	if len(leftWithoutStatus) > 0 && len(rightWithoutStatus) > 0 {
+		leftSelected, rightSelected = leftWithoutStatus, rightWithoutStatus
+	}
+	if intersects(leftSelected, rightSelected) {
+		return false
+	}
+	if (leftSelected["database"] && rightSelected["postgres"]) ||
+		(leftSelected["postgres"] && rightSelected["database"]) {
+		return false
+	}
+	return true
 }
 
 func matchPhraseScore(queryNormalized string, queryProfile triggerProfile, rawPhrase string, checkTopic bool) (int, bool) {

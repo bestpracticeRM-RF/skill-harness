@@ -356,57 +356,45 @@ EOF
   - обязательные по смыслу для записи: `--skill` (имя каталога скилла, без `/`), `--request` (непустой текст до 300 символов, без секретов), `--verdict` (`ok`, `rejected`, `needs-data` или `aborted`) — флаги `--request`/`--verdict` в Go объявлены со строковым дефолтом `""`, поэтому их пропуск отклоняется валидатором записи кодом `2`, а не парсером флагов (в Python-эталоне `argparse` помечает их `required=True`);
   - необязательные: `--version` (десятичное целое 1..9223372036854775807, допускаются одиночные `_` между цифрами и цифры Unicode Nd; без флага берётся из `SKILL.md`), `--exit-code` (целое, default `0`, при передаче иначе; `null` бывает только у записей JSONL), `--branch` (до 100 символов), `--reviewer` (до 100 символов), `--iterations` (целое ≥ 1, default `1`), `--human-override` (bool, default `false`), `--notes` (до 500 символов), `--failure-class` (`skill`, `selection`, `executor`, `spec`, `environment`, `reviewer`, `human`, `unknown`; допустим **только** при `--verdict rejected` — иначе запись отклоняется с кодом `2`! При `rejected` без явного `--failure-class` ставится `unknown`), `--run-kind` (`real` default, `regression` или `consistency`), `--help`/`-h`.
   - Флага `--json` у `log` нет; никаких позиционных аргументов.
-- **Минимальный пример от записи до чтения** (только временный каталог вне репозиториев, синтетические данные и `--run-kind regression`; из корня клона `skill-harness` в Bash). Первый блок создаёт чистый временный каталог, пишет две записи и читает их двумя способами:
+- **Минимальный пример от записи до чтения** (только временный каталог вне репозиториев, синтетические данные и `--run-kind regression`; из корня клона `skill-harness` в Bash). Один самодостаточный блок в подоболочке создаёт уникальный каталог через `mktemp -d`, проверяет непустой путь до записи и регистрирует очистку по `EXIT` только для созданного этим запуском каталога. Внутри выполняются пять команд над общим журналом: два `log --run-kind regression`, два `report` с разными фильтрами и `brief`:
 
   ```bash
-  J_DIR="/tmp/skill-harness-demo-journal"
-  rm -rf -- "$J_DIR"
-  J="$J_DIR/runs.jsonl"
-  ./bin/skill-harness log --journal "$J" --skill example-check-image-tag \
-    --request "синтетический прогон проверки тега" --exit-code 1 \
-    --verdict rejected --failure-class skill --reviewer "синтетический ревьюер" \
-    --run-kind regression
-  ./bin/skill-harness log --journal "$J" --skill example-check-image-tag \
-    --request "второй синтетический прогон" --exit-code 0 --verdict ok \
-    --run-kind regression
-  ./bin/skill-harness report --journal "$J" --run-kind regression
-  ./bin/skill-harness report --journal "$J"
+  (
+    set -eu
+    J_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sh-log-demo.XXXXXX")" || exit 1
+    if [ -z "$J_DIR" ] || [ ! -d "$J_DIR" ]; then
+      echo "ERROR: mktemp не создал временный каталог" >&2
+      exit 1
+    fi
+    trap 'rm -rf -- "$J_DIR"' EXIT
+    J="$J_DIR/runs.jsonl"
+    ./bin/skill-harness log --journal "$J" --skill example-check-image-tag \
+      --request "синтетический прогон проверки тега" --exit-code 1 \
+      --verdict rejected --failure-class skill --reviewer "синтетический ревьюер" \
+      --run-kind regression
+    ./bin/skill-harness log --journal "$J" --skill example-check-image-tag \
+      --request "второй синтетический прогон" --exit-code 0 --verdict ok \
+      --run-kind regression
+    ./bin/skill-harness report --journal "$J" --run-kind regression
+    ./bin/skill-harness report --journal "$J"
+    ./bin/skill-harness brief --journal "$J" --skill example-check-image-tag
+  )
   ```
 
-  Реальный дословный вывод этого блока (все четыре команды вернули код `0`, stderr пуст). Поле `last` в строке `report` равно дате записей журнала — при вашем запуске там будет дата вашего дня (в нашей проверке это `2027-01-02`):
+  Реальный дословный вывод этого блока (все пять команд вернули код `0`, stderr пуст). В примере `mktemp` создал каталог с суффиксом `BCuPXs`; при вашем запуске суффикс будет другим, как и дата в строке `report` (в нашей проверке `2027-01-02`). Очистка по `EXIT` вывода не добавляет:
 
   ```text
-  Запись добавлена: /tmp/skill-harness-demo-journal/runs.jsonl
-  Запись добавлена: /tmp/skill-harness-demo-journal/runs.jsonl
-  Журнал: /tmp/skill-harness-demo-journal/runs.jsonl
+  Запись добавлена: /tmp/sh-log-demo.BCuPXs/runs.jsonl
+  Запись добавлена: /tmp/sh-log-demo.BCuPXs/runs.jsonl
+  Журнал: /tmp/sh-log-demo.BCuPXs/runs.jsonl
   Тип: regression. Записей: 2, недействительных: 0
   example-check-image-tag v4 | прогонов 2 | ok 1 | отклонено 1 | нужны данные 0 | прервано 0 | с первой попытки 50% | решений человека 0 | 2027-01-02
     недостаточно данных для оценки (2/5)
     причины отклонений — skill x 1
-  Журнал: /tmp/skill-harness-demo-journal/runs.jsonl
+  Журнал: /tmp/sh-log-demo.BCuPXs/runs.jsonl
   Тип: real. Записей: 0, недействительных: 0
   Записей для выбранного типа нет.
   - example-check-image-tag: ни одного прогона выбранного типа
-  ```
-
-  Как срабатывают правила фильтрации на этом примере:
-
-  1. Без `--version` `log` взял `version` из `skills/example-check-image-tag/SKILL.md` — получил `4` (не `1` и не версию CLI `0.5.2`).
-  2. Оба вызова задали `--run-kind regression`, поэтому в JSONL записано `"run_kind": "regression"`.
-  3. `report --run-kind regression` отбирает только этот тип и видит `Записей: 2` для версии `v4` (`ok 1`, `отклонено 1`).
-  4. Следующий `report` без `--run-kind` использует дефолт `real` и видит `Записей: 0`, хотя записи в файле есть.
-
-  Второй блок читает тот же журнал через `brief` и удаляет временный каталог. Путь к файлу журнала задан в первой строке блока, поэтому его можно вставить и в новом терминале (журнал от предыдущего блока должен существовать на диске — если вы его уже удаляли, сначала выполните первый блок):
-
-  ```bash
-  J="/tmp/skill-harness-demo-journal/runs.jsonl"
-  ./bin/skill-harness brief --journal "$J" --skill example-check-image-tag
-  rm -rf -- "/tmp/skill-harness-demo-journal"
-  ```
-
-  Реальный дословный вывод `brief` из этого блока (код `0`, stderr пуст; строка `rm` ничего не печатает):
-
-  ```text
   # Пересмотр example-check-image-tag v4
   Открой skills/example-check-image-tag/SKILL.md и kit/REVISE.md.
   Рабочих прогонов этой версии — 0.
@@ -425,7 +413,15 @@ EOF
   Отклонений нет. Данных для изменения инструкции недостаточно.
   ```
 
-  `brief` тоже не увидел эти записи: он читает только `run_kind == "real"` и текущую версию скилла, а флага `--run-kind` у него нет (подробнее — в [разделе `brief`](#brief)). Временный каталог после второго блока удалён.
+  Как срабатывают правила фильтрации на этом примере:
+
+  1. Без `--version` `log` взял `version` из `skills/example-check-image-tag/SKILL.md` — получил `4` (не `1` и не версию CLI `0.5.2`).
+  2. Оба вызова задали `--run-kind regression`, поэтому в JSONL записано `"run_kind": "regression"`.
+  3. `report --run-kind regression` отбирает только этот тип и видит `Записей: 2` для версии `v4` (`ok 1`, `отклонено 1`).
+  4. Следующий `report` без `--run-kind` использует дефолт `real` и видит `Записей: 0`, хотя записи в файле есть.
+  5. `brief` читает только `run_kind == "real"` и текущую версию из `SKILL.md`, поэтому по этим двум regression-записям печатает `Рабочих прогонов этой версии — 0.` и активные случаи из `REGRESS.md`, но не изменяет журнал (подробнее — в [разделе `brief`](#brief)).
+
+  Каталог из `mktemp` удаляется автоматически при выходе из подоболочки, в том числе при ошибке одной из команд: `set -eu` сохраняет ненулевой код упавшей команды, а `trap ... EXIT` выполняет только очистку созданного этим запуском каталога.
 
 - **Смысл результата, коды и каналы вывода:**
   - `0` — запись добавлена, в stdout строка `Запись добавлена: <путь>` (`<путь>` абсолютный после разрешения от `--root`).

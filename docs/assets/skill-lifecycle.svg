@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="420" viewBox="0 0 680 420" role="img" aria-labelledby="lifecycle-title lifecycle-desc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
+  <title id="lifecycle-title">Жизненный цикл скилла</title>
+  <desc id="lifecycle-desc">Схема из четырёх узлов: контракт проходит проверки и попадает на ревью, где решение принимает человек. Сплошная бирюзовая стрелка «Принять» ведёт к принятой версии, пунктирная стрелка «Доработать» возвращает к контракту.</desc>
+
+  <!-- Цельная тёмно-синяя панель в стиле баннера README -->
+  <rect x="1" y="1" width="678" height="418" rx="16" fill="#0D1726" stroke="#23324A" stroke-width="2"/>
+
+  <!-- Верхний ряд: контракт → проверки → ревью -->
+  <rect x="24" y="48" width="160" height="124" rx="14" fill="#112033" stroke="#23324A" stroke-width="2"/>
+  <rect x="260" y="48" width="160" height="124" rx="14" fill="#112033" stroke="#23324A" stroke-width="2"/>
+  <rect x="496" y="48" width="160" height="124" rx="14" fill="#14303D" stroke="#5EEAD4" stroke-width="2.4"/>
+
+  <!-- Контракт: лист с загнутым углом -->
+  <g fill="none" stroke="#8B9BB4" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 90 62 H 108 L 122 76 V 100 H 90 Z"/>
+    <path d="M 108 62 V 76 H 122"/>
+    <path d="M 98 84 H 114 M 98 92 H 109" stroke-width="2.2"/>
+  </g>
+  <text x="104" y="136" text-anchor="middle" font-size="27" font-weight="600" fill="#F0F6FC">Контракт</text>
+
+  <!-- Проверки: список с отметками -->
+  <g fill="none" stroke="#8B9BB4" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="318" y="62" width="44" height="38" rx="6"/>
+  </g>
+  <g fill="none" stroke="#5EEAD4" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 324 72 L 327 75 L 332 69"/>
+    <path d="M 324 82 L 327 85 L 332 79"/>
+    <path d="M 324 92 L 327 95 L 332 89"/>
+  </g>
+  <g fill="none" stroke="#8B9BB4" stroke-width="2.2" stroke-linecap="round">
+    <path d="M 339 72 H 353 M 339 82 H 350 M 339 92 H 353"/>
+  </g>
+  <text x="340" y="136" text-anchor="middle" font-size="27" font-weight="600" fill="#F0F6FC">Проверки</text>
+
+  <!-- Ревью: силуэт человека и подпись о решении -->
+  <g fill="none" stroke="#5EEAD4" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="576" cy="66" r="7"/>
+    <path d="M 561 92 C 561 83 567 79 576 79 C 585 79 591 83 591 92"/>
+  </g>
+  <text x="576" y="114" text-anchor="middle" font-size="27" font-weight="600" fill="#F0F6FC">Ревью</text>
+  <text x="576" y="135" text-anchor="middle" font-size="19" fill="#8B9BB4">человек</text>
+  <text x="576" y="153" text-anchor="middle" font-size="19" fill="#8B9BB4">решает</text>
+
+  <!-- Принятая версия с отметкой -->
+  <rect x="496" y="256" width="160" height="108" rx="14" fill="#14303D" stroke="#5EEAD4" stroke-width="2.2"/>
+  <circle cx="576" cy="281" r="13" fill="#5EEAD4" stroke="#0D1726" stroke-width="2.5"/>
+  <path d="M 570.5 281 L 574.5 285 L 582 276.5" fill="none" stroke="#0D1726" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="576" y="326" text-anchor="middle" font-size="25" font-weight="600" fill="#F0F6FC">Принятая</text>
+  <text x="576" y="353" text-anchor="middle" font-size="25" font-weight="600" fill="#F0F6FC">версия</text>
+
+  <!-- Прямые связи верхнего ряда -->
+  <path d="M 184 110 H 240" fill="none" stroke="#8B9BB4" stroke-width="3"/>
+  <path d="M 252 110 L 240 103 L 240 117 Z" fill="#8B9BB4"/>
+  <path d="M 420 110 H 476" fill="none" stroke="#8B9BB4" stroke-width="3"/>
+  <path d="M 488 110 L 476 103 L 476 117 Z" fill="#8B9BB4"/>
+
+  <!-- Принять: сплошная акцентная стрелка вниз -->
+  <path d="M 576 172 V 235" fill="none" stroke="#5EEAD4" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M 576 250 L 568 235 L 584 235 Z" fill="#5EEAD4"/>
+  <text x="562" y="212" text-anchor="end" font-size="26" font-weight="600" fill="#F0F6FC">Принять</text>
+
+  <!-- Доработать: пунктирная нижняя дуга обратно к контракту -->
+  <path d="M 496 134 H 464 Q 442 134 442 156 V 348 Q 442 388 402 388 H 138 Q 104 388 104 354 V 190" fill="none" stroke="#8B9BB4" stroke-width="3" stroke-linecap="round" stroke-dasharray="11 9"/>
+  <path d="M 104 172 L 94 190 L 114 190 Z" fill="#8B9BB4"/>
+  <text x="280" y="370" text-anchor="middle" font-size="26" font-weight="600" fill="#F0F6FC">Доработать</text>
+</svg>

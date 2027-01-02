@@ -356,7 +356,7 @@ EOF
   - обязательные по смыслу для записи: `--skill` (имя каталога скилла, без `/`), `--request` (непустой текст до 300 символов, без секретов), `--verdict` (`ok`, `rejected`, `needs-data` или `aborted`) — флаги `--request`/`--verdict` в Go объявлены со строковым дефолтом `""`, поэтому их пропуск отклоняется валидатором записи кодом `2`, а не парсером флагов (в Python-эталоне `argparse` помечает их `required=True`);
   - необязательные: `--version` (десятичное целое 1..9223372036854775807, допускаются одиночные `_` между цифрами и цифры Unicode Nd; без флага берётся из `SKILL.md`), `--exit-code` (целое, default `0`, при передаче иначе; `null` бывает только у записей JSONL), `--branch` (до 100 символов), `--reviewer` (до 100 символов), `--iterations` (целое ≥ 1, default `1`), `--human-override` (bool, default `false`), `--notes` (до 500 символов), `--failure-class` (`skill`, `selection`, `executor`, `spec`, `environment`, `reviewer`, `human`, `unknown`; допустим **только** при `--verdict rejected` — иначе запись отклоняется с кодом `2`! При `rejected` без явного `--failure-class` ставится `unknown`), `--run-kind` (`real` default, `regression` или `consistency`), `--help`/`-h`.
   - Флага `--json` у `log` нет; никаких позиционных аргументов.
-- **Минимальный пример** (запись в **временный каталог вне обоих репозиториев**, только синтетические данные и явный `--run-kind regression`; из корня клона `skill-harness` в Bash):
+- **Минимальный пример от записи до чтения** (только временный каталог вне репозиториев, синтетические данные и `--run-kind regression`; из корня клона `skill-harness` в Bash). Первый блок создаёт чистый временный каталог, пишет две записи и читает их двумя способами:
 
   ```bash
   J_DIR="/tmp/skill-harness-demo-journal"
@@ -371,13 +371,9 @@ EOF
     --run-kind regression
   ./bin/skill-harness report --journal "$J" --run-kind regression
   ./bin/skill-harness report --journal "$J"
-  ./bin/skill-harness brief --journal "$J" --skill example-check-image-tag
-  rm -rf -- "$J_DIR"
   ```
 
-  `rm -rf -- "$J_DIR"` в начале и конце нужен только чтобы этот учебный блок на фиксированном пути `/tmp/skill-harness-demo-journal` можно было перезапускать с тем же результатом и не оставлять временные файлы.
-
-  Реальный вывод первых четырёх команд (две записи `log` и два `report`; у всех код `0`; строка `brief` идёт следом в самом скрипте, её результат разобран ниже). Поле `last` в строке `report` равно дате записей журнала — при вашем запуске `log` там будет дата вашего дня (ниже `2027-01-02` из дня нашего прогона):
+  Реальный дословный вывод этого блока (все четыре команды вернули код `0`, stderr пуст). Поле `last` в строке `report` равно дате записей журнала — при вашем запуске там будет дата вашего дня (в нашей проверке это `2027-01-02`):
 
   ```text
   Запись добавлена: /tmp/skill-harness-demo-journal/runs.jsonl
@@ -393,13 +389,43 @@ EOF
   - example-check-image-tag: ни одного прогона выбранного типа
   ```
 
-  Как работают правила фильтрации на этом примере от записи до чтения:
+  Как срабатывают правила фильтрации на этом примере:
 
-  1. Без `--version` `log` прочитал текущую версию из `skills/example-check-image-tag/SKILL.md` — получил `version: 4` (не `1` и не версию CLI `0.5.2`).
+  1. Без `--version` `log` взял `version` из `skills/example-check-image-tag/SKILL.md` — получил `4` (не `1` и не версию CLI `0.5.2`).
   2. Оба вызова задали `--run-kind regression`, поэтому в JSONL записано `"run_kind": "regression"`.
-  3. `report --run-kind regression` отбирает только записи с этим типом: нашёл 2 записи версии `v4` (`ok 1`, `отклонено 1`).
-  4. Следующий `report` без `--run-kind` использует дефолт `real` и видит в том же файле `Записей: 0` — хотя записи в файле есть.
-  5. `brief` вообще читает **только `run_kind == "real"`** и только текущую версию скилла (флага `--run-kind` у `brief` нет), поэтому покажет `Рабочих прогонов этой версии — 0.` и активные случаи из `kit/REGRESS.md` (полный текст `brief` на пустом отборе смотрите в разделе `brief` ниже). Учебные записи `regression` не смешиваются с рабочими — это назначение `--run-kind`, а не сбой `brief`.
+  3. `report --run-kind regression` отбирает только этот тип и видит `Записей: 2` для версии `v4` (`ok 1`, `отклонено 1`).
+  4. Следующий `report` без `--run-kind` использует дефолт `real` и видит `Записей: 0`, хотя записи в файле есть.
+
+  Второй блок читает тот же журнал через `brief` и удаляет временный каталог. Путь к файлу журнала задан в первой строке блока, поэтому его можно вставить и в новом терминале (журнал от предыдущего блока должен существовать на диске — если вы его уже удаляли, сначала выполните первый блок):
+
+  ```bash
+  J="/tmp/skill-harness-demo-journal/runs.jsonl"
+  ./bin/skill-harness brief --journal "$J" --skill example-check-image-tag
+  rm -rf -- "/tmp/skill-harness-demo-journal"
+  ```
+
+  Реальный дословный вывод `brief` из этого блока (код `0`, stderr пуст; строка `rm` ничего не печатает):
+
+  ```text
+  # Пересмотр example-check-image-tag v4
+  Открой skills/example-check-image-tag/SKILL.md и kit/REVISE.md.
+  Рабочих прогонов этой версии — 0.
+  ## Активные случаи в таблице регрессий
+  - R-001 (отказ, test_check_image_tag.CheckImageTagTests.test_sidecar_missing_tag)
+  - R-002 (нет данных, test_check_image_tag.CheckImageTagTests.test_duplicate_workload)
+  - R-003 (отказ, вручную)
+  - R-004 (отказ, вручную)
+  - R-005 (успех, test_check_image_tag.CheckImageTagTests.test_explicit_tags_ok)
+  - R-006 (нет данных, test_check_image_tag.CheckImageTagTests.test_truncated_digest)
+  - R-007 (нет данных, test_check_image_tag.CheckImageTagTests.test_duplicate_container)
+  - R-008 (нет данных, test_check_image_tag.CheckImageTagTests.test_invalid_arguments_are_one_line)
+  - R-009 (нет данных, test_check_image_tag.CheckImageTagTests.test_multiline_name_cannot_change_output)
+  - R-010 (выбор, вручную)
+  - R-011 (контрпример, вручную)
+  Отклонений нет. Данных для изменения инструкции недостаточно.
+  ```
+
+  `brief` тоже не увидел эти записи: он читает только `run_kind == "real"` и текущую версию скилла, а флага `--run-kind` у него нет (подробнее — в [разделе `brief`](#brief)). Временный каталог после второго блока удалён.
 
 - **Смысл результата, коды и каналы вывода:**
   - `0` — запись добавлена, в stdout строка `Запись добавлена: <путь>` (`<путь>` абсолютный после разрешения от `--root`).

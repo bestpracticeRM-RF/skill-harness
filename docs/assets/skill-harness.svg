@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 200" role="img" aria-labelledby="banner-title banner-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="200" viewBox="0 0 1080 200" role="img" aria-labelledby="banner-title banner-desc">
   <title id="banner-title">Подбор скилла командой match</title>
   <desc id="banner-desc">Условная иллюстрация подбора: справа от приглашения терминала и слова match три маршрута расходятся к файлам скиллов. Один маршрут проведён сплошной линией к выделенному файлу с отметкой выбора, два остальных приглушены пунктиром. Скилл не запускается автоматически.</desc>
 

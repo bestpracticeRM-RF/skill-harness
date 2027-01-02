@@ -1,10 +1,12 @@
 # skill-harness
 
-`skill-harness` — локальный CLI для проверки, подбора и сравнения скиллов (файлов `SKILL.md` с контрактом во front-matter). Подбор через `match` только находит кандидатов в локальных файлах и **не запускает** выбранный скилл и не разрешает его действия. Инструменты не вызывают модели, не подключаются к кластеру и не отправляют запросы или журнал наружу; сеть может понадобиться при установке зависимостей (`git clone`, `go mod download`, `pip`).
+`skill-harness` — локальный CLI для проверки, подбора и сравнения скиллов. Контракт скилла лежит во front-matter `SKILL.md`. Подбор `match` находит кандидатов в локальных файлах и **не запускает** скилл; модели и кластер не вызываются, журнал и запросы не отправляются наружу. Сеть может понадобиться только для получения исходников и зависимостей при установке.
 
 [![CI](https://github.com/bestpracticeRM-RF/skill-harness/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bestpracticeRM-RF/skill-harness/actions/workflows/ci.yml) · [`Go 1.23+`](go.mod) · [`MIT`](LICENSE) · [CLI 0.5.2](CHANGELOG.md#052-влито-в-main-через-pr-8)
 
-[Быстрый старт](#быстрый-старт) · [Мои скиллы в отдельном Git-репозитории](docs/external-repository.md) · [Команды](docs/cli.md)
+- [Быстрый старт](#быстрый-старт)
+- [Мои скиллы в Git-репозитории](docs/external-repository.md)
+- [Команды](docs/cli.md)
 
 ![Условная схема подбора скилла: запрос match расходится тремя маршрутами к файлам, один выбран сплошной линией и отмечен галочкой](docs/assets/skill-harness.svg)
 
@@ -50,14 +52,14 @@ flowchart TD
 
 | Задача | Команда | Подробнее |
 |---|---|---|
-| Проверить контракты, ссылки, ресурсы и REGRESS | `validate` | [`--strict` и `--no-regress`](docs/cli.md#validate) |
-| Найти общие и похожие триггеры (`ERROR` и `REVIEW`) | `conflicts` | [Ошибки, `REVIEW` и `not_for`](docs/cli.md#conflicts) |
-| Найти скилл по фразе (`matched` / `ambiguous` / `no_match`) | `match` | [Статусы, JSON и `--top`](docs/cli.md#match) |
-| Сравнить скиллы между двумя коммитами Git | `diff` | [Ревизии и версии скилла](docs/cli.md#diff) |
-| Строго проверить и запустить unittest | `check` | [Отличие от `validate`](docs/cli.md#check) |
-| Добавить одну обезличенную запись в журнал JSONL | `log` | [Поля и запись журнала](docs/cli.md#log) |
-| Показать статистику по версиям скилла из журнала | `report` | [Фильтры, окно и JSON](docs/cli.md#report) |
-| Собрать задание на пересмотр текущей версии | `brief` | [Отбор прогонов и REGRESS](docs/cli.md#brief) |
+| Проверить контракты и регрессии | `validate` | [Строгость и таблица](docs/cli.md#validate) |
+| Найти общие и похожие триггеры | `conflicts` | [Ошибки и подсказки](docs/cli.md#conflicts) |
+| Найти скилл по фразе | `match` | [Статусы и JSON](docs/cli.md#match) |
+| Сравнить скиллы в коммитах Git | `diff` | [Ревизии и версии](docs/cli.md#diff) |
+| Проверить и запустить unittest | `check` | [Отличие от validate](docs/cli.md#check) |
+| Записать итог одного прогона | `log` | [Запись и поля](docs/cli.md#log) |
+| Статистика по версиям из журнала | `report` | [Фильтры и JSON](docs/cli.md#report) |
+| Задание на пересмотр версии | `brief` | [Отбор прогонов](docs/cli.md#brief) |
 
 **`validate` против `check`:**
 

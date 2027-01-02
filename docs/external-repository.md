@@ -138,15 +138,15 @@ WARN catalog/example-check-image-tag/scripts/check_image_tag.py: пропуще�
 ~ example-check-image-tag: v4 -> v5 | поля: version | тело: да | режим: нет | файлы: нет
 ```
 
+Четыре кода возврата в этом порядке команд: `0`, `0`, `0`, `0`, stderr пуст. Строка `Сравнение catalog: 7364f94...` содержит полные SHA двух коммитов нашего синтетического репозитория — в вашей истории Git на этих местах будут ваши SHA.
+
 Нюансы Windows, проверенные на нативной Windows PowerShell 5.1 (`5.1.26100.10248`) и Git for Windows:
 
 - **Переменная `$HOME`.** В Windows PowerShell `$HOME` — заранее заданная системная переменная профиля, её нельзя переназначить присваиванием в сессии (мы получили ошибку `Cannot overwrite variable HOME because it is read-only or constant`). Чтобы указать другой путь к своей коллекции, меняйте значение в строке `$repo = ...` (например, `$repo = 'C:\work\team skills'`), а не `$HOME`.
 - **Кодировка stdin и кириллица.** В Windows PowerShell 5.1 по умолчанию `$OutputEncoding` — US-ASCII, а `[Console]::OutputEncoding` — OEM (здесь CP866). Кириллический аргумент `'проверь тег образа в рендере'` передаётся напрямую через командную строку Windows и работает, но строка `'...' | & $H ... -` в pipe превращается в `???` и возвращает код `2` с `ERROR: недопустимый запрос` в stderr. Захват вывода в переменную (`$out = & $H ...`) без UTF-8 в `[Console]::OutputEncoding` даёт кракозябры в кириллице. Две строки UTF-8 в начале блока решают обе проблемы (проверено, код `0`). Альтернатива — передать синтетическую строку аргументом без кириллицы: проверено `'check image tag render'` (`matched`, код `0`, балл `99`).
 - **Python и `validate --no-regress`.** Даже с `--no-regress` валидатор проверяет существование файлов из `checks` и разбирает `.py` через `ast.parse` (не выполняя их). Для этого нужен **настоящий** Python 3. Если Python не найден, выводится `WARN ... пропущена проверка синтаксиса` и возвращается код `0` (с `--strict` код станет `1`). Если в `PATH` только Microsoft Store-заглушки `WindowsApps\python3.exe` / `python.exe` без установленного Python, Windows запускает их вместо интерпретатора, и `validate` на скилле с `.py` в `checks` падает с кодом `1`:
 
-  ```
-
-Четыре кода возврата в этом порядке команд: `0`, `0`, `0`, `0`, stderr пуст. Строка `Сравнение catalog: 7364f94...` содержит полные SHA двух коммитов нашего синтетического репозитория — в вашей истории Git на этих местах будут ваши SHA.text
+  ```text
   ERROR catalog/example-check-image-tag/scripts/check_image_tag.py: скрипт не разбирается: exit status 9009
   Скиллов: 1, ошибок: 1, предупреждений: 0
   ```
@@ -304,7 +304,7 @@ ERROR: open /tmp/sh-guide/third place/catalog: no such file or directory
 
 Проверка скилла только с `name` и `description` во front-matter (реальный вывод, коды `1`):
 
-`validate --no-regress` выводит ошибки в **stdout** (11 строк, не stderr):
+`validate --no-regress` выводит ошибки в **stdout** (9 строк `ERROR` и строка сводки — всего 10 строк, не stderr):
 
 ```text
 ERROR only-name-desc/SKILL.md: нет обязательного поля: version
